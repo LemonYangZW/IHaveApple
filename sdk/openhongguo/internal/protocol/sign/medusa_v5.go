@@ -2,8 +2,10 @@ package sign
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 )
 
 // MedusaEnv is the device environment the v04.10.03 SDK reports inside
@@ -66,11 +68,93 @@ type MedusaRandom struct {
 
 const (
 	medusaV5Version    = 5
-	medusaV5SDKVersion = "v04.10.03-ml-android"
-	medusaV5SDKCode    = 0x040a0300
-	medusaV5EnvVersion = "v04.10.03.04-bugfix"
 	medusaV5PackedHead = 0xca
 )
+
+// ErrNoDigestVariant 表示这次的 (查询串, body) 只落在未实现的 x-medusa 摘要变体上。
+// SDK 有 16 种，本包只实现了 5 和 12（共约 1/8）；把 body 换成同样内容但字节不同的
+// 一份（gzip 头时间戳、明文末尾空白），变体就会换一组，因此调用方可以重试。
+var ErrNoDigestVariant = errors.New("no supported digest variant")
+
+// 播放签名档位：服务端同一时间只认其中一档，并且会在两档之间翻转
+// （2026-11-23 是 B 档，2026-11-26 是 A 档，2026-12-02 22:57 之后又回到 B 档）。
+type PlaybackProfile int
+
+const (
+	// ProfileA 是 v04.10.03（App 7.4.3.32）的播放档位。
+	ProfileA PlaybackProfile = iota
+	// ProfileB 是 v04.06.04（旧播放协议）的档位。
+	ProfileB
+)
+
+type profileVars struct {
+	license    string
+	magic      []byte
+	signKey    []byte
+	sdkVersion string
+	sdkCode    uint32
+	envVersion string
+	status     int64
+}
+
+var (
+	profileA = profileVars{
+		license: "646637794", magic: mustHex("2d4b4fca49750d433fb5ae2c226dcc56"),
+		signKey: mustHex("b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d"),
+		sdkVersion: "v04.10.03-ml-android", sdkCode: 0x040a0300,
+		envVersion: "v04.10.03.04-bugfix", status: 312,
+	}
+	profileB = profileVars{
+		license: "AXYQOS6n2m60x1fVZHIrH3iol", magic: mustHex("f7e85ffad7d7dc3bd62ac87057cf6118"),
+		signKey: mustHex("8ebdfa3806ecc5cee79423e6029ed82540bc2218bb7eaef71cb691f7aa8aa2f5"),
+		sdkVersion: "v04.06.04-ml-android", sdkCode: 0x04060400,
+		envVersion: "v04.06.04.03-bugfix", status: 377,
+	}
+	// profileMu 保护下面这一组"当前档位"变量：签名本身不做 I/O，持锁时间在微秒级。
+	profileMu sync.Mutex
+)
+
+var (
+	playbackV5License = profileA.license
+	playbackV5Magic   = profileA.magic
+	playbackV5SignKey = profileA.signKey
+
+	medusaV5SDKVersion  = profileA.sdkVersion
+	medusaV5SDKCode     = profileA.sdkCode
+	medusaV5EnvVersion  = profileA.envVersion
+	videoTabStatus      = profileA.status
+)
+
+// setProfile 切换当前生效的档位变量。
+func setProfile(p profileVars) {
+	playbackV5License = p.license
+	playbackV5Magic = p.magic
+	playbackV5SignKey = p.signKey
+	medusaV5SDKVersion = p.sdkVersion
+	medusaV5SDKCode = p.sdkCode
+	medusaV5EnvVersion = p.envVersion
+	videoTabStatus = p.status
+}
+
+// lockProfile 切到指定档位，返回恢复函数；调用方 defer 执行即可。
+// 签名只做内存计算，持锁时间在微秒级，网络请求不在锁内。
+func lockProfile(p PlaybackProfile) func() {
+	vars := profileA
+	if p == ProfileB {
+		vars = profileB
+	}
+	profileMu.Lock()
+	prev := profileVars{
+		license: playbackV5License, magic: playbackV5Magic, signKey: playbackV5SignKey,
+		sdkVersion: medusaV5SDKVersion, sdkCode: medusaV5SDKCode,
+		envVersion: medusaV5EnvVersion, status: videoTabStatus,
+	}
+	setProfile(vars)
+	return func() {
+		setProfile(prev)
+		profileMu.Unlock()
+	}
+}
 
 // medusaV5Input is what a request contributes to x-medusa.
 type medusaV5Input struct {
@@ -116,7 +200,7 @@ func medusaV5Message(in medusaV5Input, deviceID string, env MedusaEnv, rnd Medus
 		protoString(6, playbackV5License),
 		appVersion,
 		protoString(8, medusaV5SDKVersion),
-		protoSInt(9, medusaV5SDKCode),
+		protoSInt(9, int64(medusaV5SDKCode)),
 		protoBytes(10, env.flags()),
 		protoSInt(12, int64(ts)),
 		protoBytes(13, in.digest[:]),

@@ -64,7 +64,7 @@ func buildVideoTabMessage(m videoTabMsg) []byte {
 	)
 	env := concat(
 		protoSInt(1, 104), protoSInt(2, 247235599), protoSInt(3, 247235596), protoSInt(5, 7),
-		protoString(6, "v04.10.03.04-bugfix"), protoSInt(7, 10482), protoString(8, m.Channel),
+		protoString(6, medusaV5EnvVersion), protoSInt(7, 10482), protoString(8, m.Channel),
 		protoBytes(12, dev), protoBytes(13, videoTabEnv13), protoString(14, m.Version),
 	)
 	return concat(
@@ -76,7 +76,7 @@ func buildVideoTabMessage(m videoTabMsg) []byte {
 		protoString(6, playbackV5License),
 		protoString(7, m.Version),
 		protoString(8, medusaV5SDKVersion),
-		protoSInt(9, medusaV5SDKCode),
+		protoSInt(9, int64(medusaV5SDKCode)),
 		protoBytes(10, videoTabFlags),
 		protoSInt(12, int64(m.TS)),
 		protoBytes(13, m.Digest),
@@ -85,7 +85,7 @@ func buildVideoTabMessage(m videoTabMsg) []byte {
 		protoString(16, m.Nonce),
 		protoSInt(17, int64(m.TS)),
 		protoString(20, "none"),
-		protoSInt(21, 312),
+		protoSInt(21, videoTabStatus),
 		protoBytes(23, env),
 		protoString(24, `{"cmr":16777216,"cmr2":16777216,"un_h":11,"vpn":0,"kd":0,"dyn":"","do":1,"tk":true}`),
 	)
@@ -94,14 +94,20 @@ func buildVideoTabMessage(m videoTabMsg) []byte {
 // SignVideoTab 为 video_tab 的查询串生成整套签名头（x-gorgon/argus/ladon + x-medusa/helios）。
 // 返回实际要发送的查询串（含 _rticket）。
 func SignVideoTab(pairs [][2]string, nowMillis int64, deviceID, versionName string, dev VideoTabDevice) (string, map[string]string, error) {
-	return signSealed(PathVideoTab, pairs, nil, nowMillis, deviceID, versionName, dev)
+	return signWithProfile(ProfileA, PathVideoTab, pairs, nil, nowMillis, deviceID, versionName, dev)
 }
 
 // SignPlayerModel 为播放器取流端点生成整套签名头。和 video_tab 的区别是它带
 // 请求体（biz_param + mixed_video_id_map 的 gzip）：x-medusa 的摘要要把 body
 // 的 MD5 一起算进去，服务端才认（2026-11-26 实测）。
-func SignPlayerModel(pairs [][2]string, body []byte, nowMillis int64, deviceID, versionName string, dev VideoTabDevice) (string, map[string]string, error) {
-	return signSealed(PathPlayerModel, pairs, body, nowMillis, deviceID, versionName, dev)
+func SignPlayerModel(profile PlaybackProfile, path string, pairs [][2]string, body []byte, nowMillis int64, deviceID, versionName string, dev VideoTabDevice) (string, map[string]string, error) {
+	return signWithProfile(profile, path, pairs, body, nowMillis, deviceID, versionName, dev)
+}
+
+// signWithProfile 在指定播放档位下签名，档位变量在锁内切换。
+func signWithProfile(profile PlaybackProfile, path string, pairs [][2]string, body []byte, nowMillis int64, deviceID, versionName string, dev VideoTabDevice) (string, map[string]string, error) {
+	defer lockProfile(profile)()
+	return signSealed(path, pairs, body, nowMillis, deviceID, versionName, dev)
 }
 
 // signSealed 是 video_tab 与播放器端点共用的报文封装。
@@ -124,7 +130,9 @@ func signSealed(path string, pairs [][2]string, body []byte, nowMillis int64, de
 		in, ok = newMedusaV5Input(query, body, uint32(ms))
 	}
 	if !ok {
-		return "", nil, fmt.Errorf("%s: no supported digest variant", path)
+		// 这个 (查询串, body) 组合只落在本包未实现的摘要变体上；换一份等价的
+		// body 字节就能换一组变体（见 ErrNoDigestVariant 的注释）。
+		return "", nil, fmt.Errorf("%s: %w", path, ErrNoDigestVariant)
 	}
 	nonce := randomVideoTabNonce(25)
 	msg := buildVideoTabMessage(videoTabMsg{

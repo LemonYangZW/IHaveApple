@@ -25,7 +25,7 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	body, err := protocol.PlaybackV5Body(episodeID)
+	bodyA, err := protocol.PlaybackV5Body(episodeID, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -34,13 +34,43 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 		if err != nil {
 			return nil, err
 		}
-		// 先走官方客户端的播放器端点（POST + gzip body），报文与真机一致。
-		if playerRaw, playerErr := c.resolvePlayerModel(ctx, p, episodeID, body); playerErr == nil && len(playerRaw) > 0 {
-			if pb, parseErr := protocol.ParsePlayback(playerRaw, episodeID); parseErr == nil {
-				if pb.Protected {
-					return pb, ErrDRMProtected
+		// 播放端点的签名/报文有两档，服务端同一时间只认其中一档，且会在两档之间翻转
+		// （见 docs/pitfalls.md §30）。挨个试，空体就换下一档。
+		for _, attempt := range []struct {
+			profile sign.PlaybackProfile
+			path    string
+			gzip    bool
+		}{
+			{sign.ProfileA, protocol.PathPlaybackV5, true},
+			{sign.ProfileB, protocol.PathPlaybackV5B, false},
+		} {
+			// x-medusa 的摘要变体由 (查询串, body) 的哈希决定，本包只覆盖 16 种里的 2 种；
+			// 命中不了就换一份字节不同、内容相同的 body 再签（见 sign.ErrNoDigestVariant）。
+			for salt := 0; salt < 24; salt++ {
+				var body []byte
+				var berr error
+				if attempt.profile == sign.ProfileB {
+					body, berr = protocol.PlaybackV5BodyB(episodeID, salt)
+				} else {
+					body, berr = protocol.PlaybackV5Body(episodeID, salt)
 				}
-				return pb, nil
+				if berr != nil {
+					return nil, berr
+				}
+				raw, playerErr := c.resolvePlayerModel(ctx, p, attempt.profile, attempt.path, body, attempt.gzip)
+				if errors.Is(playerErr, sign.ErrNoDigestVariant) {
+					continue
+				}
+				if playerErr != nil || len(raw) == 0 {
+					break
+				}
+				if pb, parseErr := protocol.ParsePlayback(raw, episodeID); parseErr == nil {
+					if pb.Protected {
+						return pb, ErrDRMProtected
+					}
+					return pb, nil
+				}
+				break
 			}
 		}
 		// 回退一：video_tab（信息流预览接口，GET，码阶与播放器端点相同）。
@@ -54,6 +84,7 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 			}
 		}
 		var raw []byte
+		body := bodyA
 		for attempt := 0; attempt < 2; attempt++ {
 			if err = ctx.Err(); err != nil {
 				return nil, err
@@ -143,9 +174,9 @@ func ContentKey(pb *model.Playback) (model.ContentKey, error) {
 // resolvePlayerModel 调用官方客户端的播放器取流端点：POST 一集的播放模型，
 // body 是 gzip 过的 biz_param + mixed_video_id_map。查询串仍走 PlaybackV5Pairs
 // 的顺序，x-medusa 的摘要要同时覆盖查询串与 body（2026-11-26 真机复核）。
-func (c *Client) resolvePlayerModel(ctx context.Context, p *DeviceProfile, episodeID string, body []byte) ([]byte, error) {
+func (c *Client) resolvePlayerModel(ctx context.Context, p *DeviceProfile, profile sign.PlaybackProfile, path string, body []byte, gzipBody bool) ([]byte, error) {
 	dev := c.deviceOf(p)
-	query, signed, err := sign.SignPlayerModel(protocol.PlaybackV5Pairs(c.identity(p)), body,
+	query, signed, err := sign.SignPlayerModel(profile, path, protocol.PlaybackV5Pairs(c.identity(p)), body,
 		c.clock().UnixMilli(), p.DeviceID, protocol.PlaybackVersionName,
 		sign.VideoTabDevice{AppVersion: protocol.PlaybackVersionName, Channel: dev.Channel, Model: dev.Model, Brand: dev.Brand})
 	if err != nil {
@@ -155,8 +186,10 @@ func (c *Client) resolvePlayerModel(ctx context.Context, p *DeviceProfile, episo
 	headers["User-Agent"] = protocol.PlaybackUserAgent(dev)
 	headers["Accept"] = "application/json; charset=utf-8,application/x-protobuf"
 	headers["x-xs-from-web"] = "0"
-	headers["Content-Encoding"] = "gzip"
-	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlaybackV5+"?"+query, headers, body)
+	if gzipBody {
+		headers["Content-Encoding"] = "gzip"
+	}
+	raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+query, headers, body)
 	return raw, err
 }
 

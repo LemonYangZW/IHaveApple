@@ -1,12 +1,8 @@
 package sign
 
-// 播放协议 v04.10.03 的公开线格式常量，与普通接口的 AES-V3 分开保存。
-const playbackV5License = "646637794"
-
+// 播放协议的公钥密码表：两档共用，license / magic / signKey 在 medusa_v5.go 里按档位切换。
 var (
-	playbackV5Magic   = mustHex("2d4b4fca49750d433fb5ae2c226dcc56")
-	playbackV5SignKey = mustHex("b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d")
-	playbackV5Sbox    = mustHex(
+	playbackV5Sbox = mustHex(
 		"53290fe9e51f316f90f74a7e034d367784ab49237cd0135cdc632c322fd3be0e2624a417ecd9151a7ff64f60730a87f9445ec6ada2f865d22b696c4188f24c0d" +
 			"f37b75510b939f6bc2fe6883e68bc8c722181ba0bdb08c9871b50c9a16b46eea8eed20ba4b8a14e0fcf1468dbbef05a93e5a9d7dcf06898635c1fd99f5de287a" +
 			"80c594daaab19b6279fbd75070cb52eb2555c456e39e7839853874e2f0013ac0b64742d8ca10e4b79c955de8b843ce4ed464a6a72ed508091c92e7b3eedd1e1d" +
