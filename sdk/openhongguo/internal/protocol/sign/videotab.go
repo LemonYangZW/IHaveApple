@@ -117,10 +117,11 @@ func signSealed(path string, pairs [][2]string, body []byte, nowMillis int64, de
 	for attempt := int64(0); attempt < 64 && !ok; attempt++ {
 		query, headers = SignPOST(path, pairs,
 			nowMillis+attempt*1000, deviceID, versionName, nil, nil)
-		rt := queryValue(query, "_rticket")
+		// ts 必须取 SignPOST 实际发出去的那个 _rticket：pairs 里还留着一个空的
+		// _rticket 占位（真机查询串的顺序），url.ParseQuery 取到的是它，ts 会变成 0。
 		var ms int64
-		fmt.Sscanf(rt, "%d", &ms)
-		in, ok = newMedusaV5Input(query, body, uint32(ms/1000))
+		fmt.Sscanf(headers["x-khronos"], "%d", &ms)
+		in, ok = newMedusaV5Input(query, body, uint32(ms))
 	}
 	if !ok {
 		return "", nil, fmt.Errorf("%s: no supported digest variant", path)

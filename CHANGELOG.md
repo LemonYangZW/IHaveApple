@@ -2,6 +2,13 @@
 
 本项目的版本变更都记录在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.1.16] - 2026-12-02
+
+### 修复
+
+- 2026-12-02 起「所有剧都播不了」：播放器端点的查询串里出现了**两个 `_rticket`**（`PlaybackV5Pairs` 里留的那个空占位 + 签名器在末尾追加的真票），服务端直接回 `HTTP 200` 空体，`video_tab`、老 `video_model` 两条回退也一样空。现在签名器发现查询串里已有 `_rticket` 占位就地填值，不再重复追加（`sign/request.go`）。实测：修前 8 种端点/报文体组合全空，修后同一集立刻返回 5 档清晰度
+- `x-khronos` 不再被写成 `0`：`signSealed` 之前从查询串里取 `_rticket` 算 ts，取到的是那个空占位，于是 `x-khronos: 0`、`x-medusa` 的时间戳也一起归零。现在直接取 `SignPOST` 已算好的 `x-khronos`
+
 ## [v0.1.15] - 2026-11-26
 
 ### 修复

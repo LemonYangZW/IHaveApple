@@ -45,10 +45,22 @@ func signRequest(path string, pairs [][2]string, nowMillis int64, deviceID, vers
 		ticket = base + offset
 		khronos = uint32(ticket / 1000)
 		withTicket := append([][2]string{}, pairs...)
-		withTicket = append(withTicket,
-			[2]string{"ts", strconv.FormatUint(uint64(khronos), 10)},
-			[2]string{"_rticket", strconv.FormatUint(ticket, 10)},
-		)
+		tsPair := [2]string{"ts", strconv.FormatUint(uint64(khronos), 10)}
+		rtPair := [2]string{"_rticket", strconv.FormatUint(ticket, 10)}
+		// 查询串里如果已经有 _rticket 占位（真机就是这个位置），就地填值，
+		// 不再另追加一个：重复的 _rticket 会让播放接口回 200 空体（2026-12-02 实测）。
+		placeholder := -1
+		for i, pr := range withTicket {
+			if pr[0] == "_rticket" && pr[1] == "" {
+				placeholder = i
+			}
+		}
+		if placeholder >= 0 {
+			withTicket[placeholder][1] = rtPair[1]
+			withTicket = append(withTicket, tsPair)
+		} else {
+			withTicket = append(withTicket, tsPair, rtPair)
+		}
 		query = encodeQuery(withTicket)
 		var ok bool
 		if medusaIn, ok = newMedusaV5Input(query, body, khronos); ok {
