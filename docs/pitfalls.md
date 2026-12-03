@@ -293,3 +293,34 @@ OHG_PROBE=1 OHG_PROBE_PROFILE=<档案.json> OHG_PROBE_EP=<集id> \
 ```
 
 （`OHG_PROBE_DIGEST=1 -run TestProbeDigestInputs` 跑摘要输入那一维。）
+
+### 36. unidbg 跑 libmetasec_ml.so：能装进去，但 signer 调不出来
+
+§35 的结论是「要真值只能跑真 so」，这里记录一次实测到哪一步、卡在哪，免得下次重跑一遍。
+
+**已经拿到的（可复用的事实）**
+
+| 项 | 内容 |
+| :-- | :-- |
+| native 入口 | `ms.bd.c.k3.a(int cmd, int arg2, long arg3, String str, Object obj) → Object`（`k3.b` 只是转发到 `d3.a`） |
+| 库 | `lib/arm64-v8a/libmetasec_ml.so`，4.5 MB，AArch64，只导出 `JNI_OnLoad`，SDK 串 `v04.10.03` |
+| 依赖 | 只需要 `liblog/libdl/libandroid/libm/libc`（unidbg 里 `libandroid.so` 缺，只告警不致命） |
+| native → Java 回调 | 只有一条：`com.bytedance.mobsec.metasec.ml.MS.b(IIJLjava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;` |
+| 命令分发 | Java 侧 `ms.bd.c.d3.a` 按 `cmd` 分支，已解出的例子：`0x10000001` 屏幕尺寸、`0x1000000c` 设备信息 JSON、**`0x1000000e` = `MSC.GetABSwitch()`**、`0x1000000f` = `GetDelayTime()` |
+| 字符串解密 | `cmd = 0x01000001` + `"<6位hex>"` + 字节数组 → 明文（Java 层满地都是这条） |
+
+**跑到哪一步（2026-12-03 实测）**
+
+用 unidbg 0.9.10-SNAPSHOT + Unicorn2（0.9.8 的 `GetSuperClass` 有 bug，必须用新版）：
+
+1. `emulator.createDalvikVM(red-74532.apk)`，`loadLibrary(libmetasec_ml.so, true)` —— **成功**，模块落在 `0x12000000`，`JNI_OnLoad` 走完；
+2. 期间它回调一次 `MS.b(0x1000000e, 0, 0, null, null)`（问 AB 开关），用自定义 `AbstractJni` 返回 `DvmLong(0)` 即可让它继续；
+3. **然后就没有 `RegisterNatives` 了** —— 也就是说 `k3.a` 这个 native 从来没被绑上，`callStaticJniMethodObject("a(IIJLjava/lang/String;Ljava/lang/Object;)…")` 一律 `find method failed`。
+
+**卡点（结论）**
+
+metasec 是 **native + Java 混合体**：native 注册/初始化依赖 Java 侧的 `d3.a` 分发器（20+ 个命令、每个都要真实的设备信息），而 unidbg **不解释 dex**，所以要么把 `d3.a` 那套（含 575 处字符串解密调用）在宿主机重写一遍，要么换个能跑真 Java 的环境。工作量 1–3 天且结果不确定。
+
+**留档**：`.repro/metasec-unidbg/`（gitignore）里有能跑的骨架 —— `MetasecProbe.java` + `PermissiveJni.java`（回调拦截与日志）+ `pom.xml`。要接着做就从 `PermissiveJni.callStaticObjectMethodV` 里按命令逐个补返回值。
+
+**如果要继续，比 unidbg 更靠谱的一条路**：把这套 SDK 放进一个自建 APK（同 dex 类 + 同 so），在 ARM 翻译的模拟器上跑，由我们自己的代码调 `k3.a` —— 不 hook、不改原包，天然绕过 ART 钩子检测。代价是要能重建那批混淆类（或者直接抽 `ms/bd/c/*` 的 dex 段塞进新 APK）。
