@@ -262,3 +262,34 @@ grep '^==>' trace.log | head          # 只看请求行，数一遍查询串里�
 ```
 
 判据仍然是 §25 那句：**空体先数参数**。这次数出来查询串是干净的（单个 `_rticket`、`ts` 正常），才把范围推到「档位」。
+
+### 35. 播放器端点（POST）已无法用本包的报文通过：38 组盲扫全空
+
+- **背景**：§33 之后 video_tab 已经能取流，但 POST 播放器端点为什么恒空体没查清。为了不在下次重复劳动，一次性把「客户端可控的所有维度」扫完。
+- **实测（2026-12-03，同一份全新注册的匿名档案）**：
+
+| 维度 | 扫过的值 | 结果 |
+| :-- | :-- | :-- |
+| 档位 | A（v04.10.03）/ B（v04.06.04） | 全 0 字节 |
+| App 版本 | 7.4.3.32 / 7.4.5.32 | 全 0 字节 |
+| 路径 | `player/v1`、`player/v1/`、`multi_video_model/v1/`、`preload/v1` | 全 0 字节 |
+| 报文体 | gzip L1+`dr_scene=player`、gzip L4、明文 L4、`dr_scene=feed`、无 `dr_scene`、`mixed_video_id_map` 键 1004/9002/1002 | 全 0 字节 |
+| x-medusa 字段 21 | 312 / 369 / 377 | 全 0 字节 |
+| SDK 版本串与 code | `v04.10.03`/`0x040a0300`、`v04.06.04`/`0x04060400`、环境串混搭 | 全 0 字节 |
+| `x-tt-dt` | 带空值 / 整个不发送 | 全 0 字节 |
+| host | `api5-normal-sinfonlinea.fqnovel.com` / `reading.snssdk.com` | 全 0 字节 |
+| **摘要输入组合** | 查询串原样 / 去 `_rticket` / 去 `ts`+`_rticket`；body 用 gzip 字节 / 解压后 JSON / `x-ss-stub` 十六进制串 | 全 0 字节 |
+| 方法对照 | 用 POST 打 `video_tab` 路径 | **404 page not found**（方法路由） |
+| 阴性对照 | GET `video_tab` B 档 | **21521 字节，code:0** |
+
+- **一个关键机制发现**：固定设备 + 固定 body 时，x-medusa 的摘要变体（`f13V5Variant`）只在 **{1, 8}** 之间来回，把 ts 按秒推 60 次也不动；换 body 字节（gzip 头 mtime / 明文尾随空白）才跳组。所以 §31 里「换 body 重投」是唯一有效手段，靠换设备/换时间「碰运气」本质上是换到了另一组 body 哈希。
+- **结论**：POST 这条路按本包的签名实现已经到边界——不是我们算错了某一项，而是服务端对这一整套（非真机产生的）报文一律判空。要继续只剩两条：① 用 APK 里那份 `libmetasec_ml.so`（arm64，`v04.10.03`）在 unidbg 里跑出真值 x-medusa 再逐字段 diff；② 真机抓包（需 root + 绕过 pinning，成本高，§27 已证明不好走）。
+- **决策**：video_tab 给的是同一份播放模型（5 档清晰度、1080×1920、时长一致，§28 验收通过），所以 **POST 先不修**，把它记成「需要真 so 才能推进的待办」。
+- **探针**：`sdk/openhongguo/internal/protocol/sign/probe_test.go`，默认 skip，显式开才发请求：
+
+```bash
+OHG_PROBE=1 OHG_PROBE_PROFILE=<档案.json> OHG_PROBE_EP=<集id> \
+  go test ./internal/protocol/sign -run TestProbePlaybackKnobs -v
+```
+
+（`OHG_PROBE_DIGEST=1 -run TestProbeDigestInputs` 跑摘要输入那一维。）
