@@ -18,6 +18,12 @@ Item {
 
     height: Theme.layout.titleBar
 
+    // 窄窗口降级（2026-12-03）：窗口最窄能到 260×462。
+    // 系统按钮是 Windows 规范的 46×40，四个入口图标 32，合计 278px；窗口再窄就分两步收：
+    // 先把系统按钮收到 38（总需 254），再窄就收起「观看历史」「收藏夹」（H / B 快捷键仍在）。
+    readonly property bool compact: width < 278
+    readonly property bool hideTools: width < 254
+
     Rectangle {
         anchors.fill: parent
         // 整页面板打开时下面已经是实色底，不需要再压暗，免得顶部多出一道深色带
@@ -68,6 +74,7 @@ Item {
             objectName: "historyButton"
             glyph: Theme.icon.history
             glyphSize: 14
+            visible: !bar.hideTools
             tip: "观看历史" + Store.tipKey("history")
             active: bar.panel === "history"
             focusPolicy: Qt.NoFocus
@@ -77,6 +84,7 @@ Item {
             objectName: "favoritesButton"
             glyph: Theme.icon.favorite
             glyphSize: 14
+            visible: !bar.hideTools
             tip: "收藏夹" + Store.tipKey("favorites")
             active: bar.panel === "favorites"
             focusPolicy: Qt.NoFocus
@@ -108,7 +116,7 @@ Item {
     }
 
     component WindowButton: IconButton {
-        width: 46
+        width: bar.compact ? 38 : 46
         height: bar.height
         glyphSize: 10
         focusPolicy: Qt.NoFocus

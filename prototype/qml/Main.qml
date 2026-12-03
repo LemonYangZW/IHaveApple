@@ -26,8 +26,14 @@ ApplicationWindow {
     readonly property int autoHeight: Math.min(960, Math.round(Screen.desktopAvailableHeight * 0.9))
     width: launchWidth > 0 ? launchWidth : Math.round(autoHeight * windowAspect)
     height: launchHeight > 0 ? launchHeight : autoHeight
-    minimumWidth: windowAspect >= 1 ? 427 : 360     // 横屏时不强制 360×640 的竖屏下限
-    minimumHeight: windowAspect >= 1 ? 240 : 640
+    // 最小尺寸：窗口比例是锁死的，所以只需定宽度，另一边按比例算。
+    // 竖屏 260×462、横屏 340×191 是控件栏收起次要按钮后仍放得下的下限
+    // （三档降级见 PlayerControls.qml 的 hideShortcutButtons / hideRareButtons / hideVolume，
+    // 2026-12-03 按实际控件宽度量出来的），再窄选集面板和片名会挤成多行。
+    readonly property int minWidthPortrait: 260
+    readonly property int minWidthLandscape: 340
+    minimumWidth: windowAspect >= 1 ? minWidthLandscape : minWidthPortrait
+    minimumHeight: Math.round(minimumWidth / windowAspect)
     visible: true
     title: player.drama ? player.drama.title + " - IHaveApple" : "IHaveApple"
     flags: Qt.Window | Qt.FramelessWindowHint | (Store.prefs.alwaysOnTop ? Qt.WindowStaysOnTopHint : 0)
@@ -296,13 +302,17 @@ ApplicationWindow {
     }
     // 顶部频道 tab：透明形式叠在画面上，和标题栏一起淡入淡出；全剧界面时换成 DramaBar。
     // 设置 / 搜索 / 历史打开时隐藏：那时在看面板，频道切换用不上
+    // 极矮窗口（横屏最小 340×191）：顶部频道行 + 标题栏 + 底部控件栏叠上去就没画面了，
+    // 这时把频道行收起（2026-12-03）。
+    readonly property bool compactHeight: height < 220
+
     ChannelBar {
         id: channelBar
         objectName: "channelBar"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: titleBar.bottom
-        visible: !win.immersive && !player.dramaMode && opacity > 0
+        visible: !win.immersive && !player.dramaMode && opacity > 0 && !win.compactHeight
         opacity: player.chromeShown && !library.open && !settings.open ? 1 : 0
         Behavior on opacity { NumberAnimation { duration: Theme.reducedMotion ? 0 : Theme.motion.base } }
         onPicked: ch => win.pickChannel(ch)

@@ -35,6 +35,9 @@ Rectangle {
     readonly property bool animating: reelAnim.running || fadeAnim.running || slideAnim.running || settleAnim.running
     readonly property bool dragging: pointer.following
     readonly property bool menuOpen: controls.menuOpen
+    // 横屏窗口最低能缩到 340×191：标题栏 40 + 控件栏 64 + 信息区 92 已经超过这个高度，
+    // 此时先保画面，把底部信息区（剧名/简介/集数）收起（2026-12-03）。
+    readonly property bool shortHeight: height < 220
     function closeMenus() { controls.closeMenus() }
 
     signal finished()          // 当前集播完，由播放页决定下一步
@@ -552,7 +555,7 @@ Rectangle {
     DramaInfo {
         id: dramaInfo
         objectName: "dramaInfo"
-        shown: stage.controlsShown
+        shown: stage.controlsShown && !stage.shortHeight
         anchors.left: parent.left
         anchors.right: parent.right
         // 紧贴进度条上方：控件层高 96，但进度条 + 按钮只占底部 controlsBar，

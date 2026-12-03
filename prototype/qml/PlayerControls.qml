@@ -17,6 +17,15 @@ Item {
     readonly property bool menuOpen: speedMenu.opened || qualityMenu.opened
     function closeMenus() { speedMenu.close(); qualityMenu.close() }
 
+    // 窄窗口降级（2026-12-03）：窗口能缩到 260×462，按钮排不下就按重要性逐个收起。
+    // 阈值是按实际控件宽度量的（图标 32 / 文字按钮 44 起 / 间距 4 / 左右外边距 8）：
+    // 8 个按钮 + 左侧「播放 + 当前/总时长」共需 452px，时间只显示当前时 402px，
+    // 收起收藏与弹幕后 320px，再收起画质与适配后 238px。收起的都有快捷键，功能不丢。
+    readonly property bool compactClock: width < 452                 // 时间只显示当前播放位置
+    readonly property bool hideShortcutButtons: width < 402          // 收藏 / 弹幕（S / D）
+    readonly property bool hideRareButtons: width < 320              // 画质 / 适配视频比例
+    readonly property bool hideVolume: width < 238                   // 音量图标（静音有 M）
+
     signal togglePlay()
     signal seek(real seconds)
     signal toggleImmersive()
@@ -80,8 +89,8 @@ Item {
                 role: Theme.type.mono
                 // 拖动进度条时显示手柄所在的时间
                 readonly property real at: progress.dragging ? progress.dragValue * controls.duration : controls.position
-                // 舞台很窄时只显示当前时间，避免和右侧按钮挤在一起
-                text: controls.width < 340 ? Fmt.timecode(at)
+                // 窗口窄时只显示当前时间，避免和右侧按钮挤在一起
+                text: controls.compactClock ? Fmt.timecode(at)
                       : Fmt.timecode(at) + " / " + Fmt.timecode(controls.duration)
             }
         }
@@ -95,6 +104,7 @@ Item {
             IconButton {
                 objectName: "favoriteButton"
                 glyph: controls.favorite ? Theme.icon.favoriteFill : Theme.icon.favorite
+                visible: !controls.hideShortcutButtons
                 tip: (controls.favorite ? "取消收藏" : "收藏") + Store.tipKey("favorite")
                 active: controls.favorite
                 onClicked: controls.toggleFavorite()
@@ -103,6 +113,7 @@ Item {
             IconButton {
                 objectName: "danmakuButton"
                 glyph: Theme.icon.danmaku
+                visible: !controls.hideShortcutButtons
                 tip: (Store.prefs.danmaku ? "关闭弹幕" : "开启弹幕") + Store.tipKey("danmaku")
                 active: Store.prefs.danmaku
                 onClicked: Store.toggleDanmaku()
@@ -133,6 +144,7 @@ Item {
             }
             TextControl {
                 text: Store.quality
+                visible: !controls.hideRareButtons
                 tip: "画质"
                 onClicked: qualityMenu.opened ? qualityMenu.close() : qualityMenu.open()
                 SelectMenu {
@@ -146,6 +158,7 @@ Item {
             }
             IconButton {
                 glyph: Store.muted || Store.volume === 0 ? Theme.icon.mute : Theme.icon.volume
+                visible: !controls.hideVolume
                 tip: Store.muted ? "取消静音" + Store.tipKey("mute") : "音量 " + Math.round(Store.volume * 100) + "%（在图标上滚动滚轮调节）"
                 onClicked: Store.muted = !Store.muted
                 WheelHandler {
@@ -164,6 +177,7 @@ Item {
             IconButton {
                 objectName: "fitVideoButton"
                 glyph: Theme.icon.fitVideo
+                visible: !controls.hideRareButtons
                 tip: controls.fitVideo ? "恢复 9:16 窗口" : "窗口适配视频比例"
                 active: controls.fitVideo
                 onClicked: controls.toggleFitVideo()

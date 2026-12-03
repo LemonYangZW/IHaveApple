@@ -93,8 +93,11 @@ func buildVideoTabMessage(m videoTabMsg) []byte {
 
 // SignVideoTab 为 video_tab 的查询串生成整套签名头（x-gorgon/argus/ladon + x-medusa/helios）。
 // 返回实际要发送的查询串（含 _rticket）。
-func SignVideoTab(pairs [][2]string, nowMillis int64, deviceID, versionName string, dev VideoTabDevice) (string, map[string]string, error) {
-	return signWithProfile(ProfileA, PathVideoTab, pairs, nil, nowMillis, deviceID, versionName, dev)
+//
+// 档位要显式传：服务端会在两档之间翻转（见 docs/pitfalls.md §30 / §33），
+// 同一时刻只有一档的 video_tab 会被接受，另一档回 200 空体。
+func SignVideoTab(profile PlaybackProfile, pairs [][2]string, nowMillis int64, deviceID, versionName string, dev VideoTabDevice) (string, map[string]string, error) {
+	return signWithProfile(profile, PathVideoTab, pairs, nil, nowMillis, deviceID, versionName, dev)
 }
 
 // SignPlayerModel 为播放器取流端点生成整套签名头。和 video_tab 的区别是它带

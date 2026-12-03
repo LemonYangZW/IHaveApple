@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/beilunyang/openhongguo/internal/protocol"
@@ -65,6 +68,7 @@ func (t *Transport) Do(ctx context.Context, req *sdk.Request) (*sdk.Response, er
 	if err != nil {
 		return nil, err
 	}
+	traceRequest(method, req, resp.StatusCode, body)
 	headers := map[string]string{}
 	for k, values := range resp.Header {
 		if strings.EqualFold(k, "Set-Cookie") || strings.EqualFold(k, "Cookie") {
@@ -81,6 +85,42 @@ func (t *Transport) Do(ctx context.Context, req *sdk.Request) (*sdk.Response, er
 		}
 	}
 	return &sdk.Response{StatusCode: resp.StatusCode, Headers: headers, Body: body, Cookies: cookies}, nil
+}
+
+// traceRequest 把实际发出的报文（方法、完整 URL、签名字头、body 长度）与控制台
+// 之外的响应状态码写到 OHG_TRACE 指定的文件。排查播放空体时第一件事就是数一遍
+// 查询串里的参数（重复键、空值键），见 docs/pitfalls.md §23 / §25。
+// 未设置 OHG_TRACE 时什么都不做，也不会有额外开销。
+var traceMu sync.Mutex
+
+func traceRequest(method string, req *sdk.Request, status int, respBody []byte) {
+	path := os.Getenv("OHG_TRACE")
+	if path == "" {
+		return
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "==> %s %s\n", method, req.URL)
+	keys := make([]string, 0, len(req.Headers))
+	for k := range req.Headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%s: %s\n", k, req.Headers[k])
+	}
+	fmt.Fprintf(&b, "body=%d bytes -> %d, resp=%d bytes\n", len(req.Body), status, len(respBody))
+	if len(respBody) > 0 && len(respBody) <= 4096 {
+		fmt.Fprintf(&b, "resp: %s\n", string(respBody))
+	}
+	b.WriteString("\n")
+	traceMu.Lock()
+	defer traceMu.Unlock()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(b.String())
 }
 
 // guestCookieAllowed 只放行 SDK 为匿名设备构造的 Cookie；

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/beilunyang/openhongguo/internal/drm"
@@ -34,22 +35,36 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 		if err != nil {
 			return nil, err
 		}
-		// 播放端点的签名/报文有两档，服务端同一时间只认其中一档，且会在两档之间翻转
-		// （见 docs/pitfalls.md §30）。挨个试，空体就换下一档。
-		for _, attempt := range []struct {
-			profile sign.PlaybackProfile
-			path    string
-			gzip    bool
-		}{
-			{sign.ProfileA, protocol.PathPlaybackV5, true},
-			{sign.ProfileB, protocol.PathPlaybackV5B, false},
-		} {
+		// 1) video_tab（GET，一次拿到完整播放模型）。两档各自一次请求，服务端当前只认其中一档，
+		//    2026-12-03 实测：B 档返回完整模型，A 档回 200 空体（见 docs/pitfalls.md §33）。
+		for _, profile := range c.playbackProfileOrder() {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			tabRaw, tabErr := c.resolveVideoTab(ctx, p, episodeID, profile)
+			if tabErr != nil || len(tabRaw) == 0 {
+				continue
+			}
+			pb, parseErr := protocol.ParsePlayback(tabRaw, episodeID)
+			if parseErr != nil {
+				continue
+			}
+			c.rememberPlaybackProfile(profile)
+			if pb.Protected {
+				return pb, ErrDRMProtected
+			}
+			return pb, nil
+		}
+		// 2) 播放器端点：服务端同一时间只认其中一档，且会在两档之间翻转
+		// （见 docs/pitfalls.md §30）。档位顺序跟 video_tab 共用一份记忆，空体就换下一档。
+		for _, profile := range c.playbackProfileOrder() {
+			path, gzipBody := playbackAttempt(profile)
 			// x-medusa 的摘要变体由 (查询串, body) 的哈希决定，本包只覆盖 16 种里的 2 种；
 			// 命中不了就换一份字节不同、内容相同的 body 再签（见 sign.ErrNoDigestVariant）。
 			for salt := 0; salt < 24; salt++ {
 				var body []byte
 				var berr error
-				if attempt.profile == sign.ProfileB {
+				if profile == sign.ProfileB {
 					body, berr = protocol.PlaybackV5BodyB(episodeID, salt)
 				} else {
 					body, berr = protocol.PlaybackV5Body(episodeID, salt)
@@ -57,7 +72,7 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 				if berr != nil {
 					return nil, berr
 				}
-				raw, playerErr := c.resolvePlayerModel(ctx, p, attempt.profile, attempt.path, body, attempt.gzip)
+				raw, playerErr := c.resolvePlayerModel(ctx, p, profile, path, body, gzipBody)
 				if errors.Is(playerErr, sign.ErrNoDigestVariant) {
 					continue
 				}
@@ -65,22 +80,13 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 					break
 				}
 				if pb, parseErr := protocol.ParsePlayback(raw, episodeID); parseErr == nil {
+					c.rememberPlaybackProfile(profile)
 					if pb.Protected {
 						return pb, ErrDRMProtected
 					}
 					return pb, nil
 				}
 				break
-			}
-		}
-		// 回退一：video_tab（信息流预览接口，GET，码阶与播放器端点相同）。
-		if tabRaw, tabErr := c.resolveVideoTab(ctx, p, episodeID); tabErr == nil && len(tabRaw) > 0 {
-			pb, parseErr := protocol.ParsePlayback(tabRaw, episodeID)
-			if parseErr == nil {
-				if pb.Protected {
-					return pb, ErrDRMProtected
-				}
-				return pb, nil
 			}
 		}
 		var raw []byte
@@ -193,10 +199,11 @@ func (c *Client) resolvePlayerModel(ctx context.Context, p *DeviceProfile, profi
 	return raw, err
 }
 
-// resolveVideoTab 用 video_tab 一次拿到播放模型。
-func (c *Client) resolveVideoTab(ctx context.Context, p *DeviceProfile, episodeID string) ([]byte, error) {
+// resolveVideoTab 用 video_tab 一次拿到播放模型。档位必须和服务端当前认的那一档一致，
+// 否则回 200 空体；调用方负责把两档都试一遍（见 Client.playbackProfileOrder）。
+func (c *Client) resolveVideoTab(ctx context.Context, p *DeviceProfile, episodeID string, profile sign.PlaybackProfile) ([]byte, error) {
 	dev := c.deviceOf(p)
-	query, signed, err := sign.SignVideoTab(protocol.VideoTabPairs(episodeID, c.identity(p)),
+	query, signed, err := sign.SignVideoTab(profile, protocol.VideoTabPairs(episodeID, c.identity(p)),
 		c.clock().UnixMilli(), p.DeviceID, protocol.PlaybackVersionName,
 		sign.VideoTabDevice{AppVersion: protocol.PlaybackVersionName, Channel: dev.Channel, Model: dev.Model, Brand: dev.Brand})
 	if err != nil {
@@ -208,4 +215,35 @@ func (c *Client) resolveVideoTab(ctx context.Context, p *DeviceProfile, episodeI
 	headers["x-xs-from-web"] = "0"
 	raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+protocol.PathVideoTab+"?"+query, headers, nil)
 	return raw, err
+}
+
+// playbackAttempt 把档位映射到播放器端点的路径与报文形状：
+// A 档（v04.10.03）走 `player/v1` + gzip 报文，B 档（v04.06.04）走 `multi_video_model/v1/` + 明文报文。
+func playbackAttempt(profile sign.PlaybackProfile) (path string, gzipBody bool) {
+	if profile == sign.ProfileB {
+		return protocol.PathPlaybackV5B, false
+	}
+	return protocol.PathPlaybackV5, true
+}
+
+// playbackProfilePreference 记住上一次被服务端接受的播放档位。服务端会在两档之间
+// 翻转（docs/pitfalls.md §30），记住上次成功的那一档可以让下一次播放第一次就命中，
+// 失败时再换另一档。进程级、不落盘。
+var playbackProfilePreference atomic.Int32
+
+// playbackProfileOrder 返回本次播放尝试的档位顺序：上次成功的那一档在前。
+func (c *Client) playbackProfileOrder() []sign.PlaybackProfile {
+	first := sign.PlaybackProfile(playbackProfilePreference.Load())
+	if first != sign.ProfileA && first != sign.ProfileB {
+		first = sign.ProfileA
+	}
+	second := sign.ProfileA
+	if first == sign.ProfileA {
+		second = sign.ProfileB
+	}
+	return []sign.PlaybackProfile{first, second}
+}
+
+func (c *Client) rememberPlaybackProfile(p sign.PlaybackProfile) {
+	playbackProfilePreference.Store(int32(p))
 }
