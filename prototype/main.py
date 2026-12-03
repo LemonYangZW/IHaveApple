@@ -175,10 +175,14 @@ def main() -> int:
         place_on_screen(window, args.screen)
     # 显示器变化（拔掉副屏 / 远程桌面断开）后重新兜底，别让窗口留在已经消失的屏幕上
     app.screenRemoved.connect(lambda _s: QTimer.singleShot(0, lambda: ensure_on_screen(window)))
-    aspect_hook = install_aspect_resize(window, 9 / 16, 640)  # noqa: F841
+    # 最小高度跟随 Main.qml 的 minimumHeight（随比例变：竖屏 462、横屏 191 ……），
+    # 别在这里写死 —— 写死 640 时横屏适配后最小宽度会被放大到 1138，窗口缩不下去
+    aspect_hook = install_aspect_resize(window, 9 / 16, window.minimumHeight())  # noqa: F841
     if aspect_hook is not None:
         window.windowAspectRequested.connect(aspect_hook.set_aspect)
+        window.minimumHeightChanged.connect(aspect_hook.set_min_height)
         aspect_hook.set_aspect(window.property("windowAspect"))
+        aspect_hook.set_min_height(window.minimumHeight())
 
     if args.shot:
         window = engine.rootObjects()[0]
