@@ -324,3 +324,40 @@ metasec 是 **native + Java 混合体**：native 注册/初始化依赖 Java 侧
 **留档**：`.repro/metasec-unidbg/`（gitignore）里有能跑的骨架 —— `MetasecProbe.java` + `PermissiveJni.java`（回调拦截与日志）+ `pom.xml`。要接着做就从 `PermissiveJni.callStaticObjectMethodV` 里按命令逐个补返回值。
 
 **如果要继续，比 unidbg 更靠谱的一条路**：把这套 SDK 放进一个自建 APK（同 dex 类 + 同 so），在 ARM 翻译的模拟器上跑，由我们自己的代码调 `k3.a` —— 不 hook、不改原包，天然绕过 ART 钩子检测。代价是要能重建那批混淆类（或者直接抽 `ms/bd/c/*` 的 dex 段塞进新 APK）。
+
+---
+
+## 九、待办与技术债
+
+### 37. 【挂起】POST 播放端点：等有 root 真机再做
+
+- **现状（2026-12-03）**：
+  - 客户端可控维度已扫到边界（§35）：38 组组合全部 `HTTP 200` + 0 字节，POST 打 `video_tab` 路径回 404（方法路由），GET `video_tab` B 档正常返回；
+  - unidbg 路线撞墙（§36）：so 能装、`JNI_OnLoad` 能走完、`MS.b` 回调能拦截，但 `k3.a` 始终没有 `RegisterNatives` —— metasec 是 native+Java 混合体，unidbg 不解释 dex；
+  - **业务上不缺**：`video_tab` 返回的是同一份播放模型（5 档、1080×1920、时长一致，§28 验收全过），v0.1.18 起取流就走它。
+- **挂起理由**：继续推进的唯一硬前置是**一台能 root 的 arm64 真机**（MuMu 是 x86 + ARM 翻译，红果在里面自己都播不了，抓不到有效 POST 报文）。
+- **前置条件（满足任一条即可开工）**：
+  1. 一台能刷 **KernelSU / Magisk** 的 arm64 真机，装 7.4.5.32，能正常播放；
+  2. 或者能接受「自建 APK」路线：把 `ms/bd/c/*` 的 dex 段 + `libmetasec_ml.so` 打进一个新 APK，由我们自己的代码调 `k3.a` —— 不 hook、不改原包，天然绕过 ART 钩子检测。
+- **开工步骤**（按性价比排）：
+  1. 真机先确认**粗粒度事实**：装机版本号、`libmetasec_ml.so` 的 SDK 串、是否有登录态（这三项曾直接否掉「客户端升级了档位」的错误假设，§27）；
+  2. 抓包：root + 把 CA 塞进系统 store + 处理 pinning（LSPosed 模块或改包）；Frida 那条线在 12-02 已被安全 SDK 封死（§27），别当第一条路；
+  3. 拿到真实 POST 报文后，与本地 `probe_test.go` 的输出逐字段 diff（查询串参数集合与顺序、`x-medusa` 字段 13/21、`x-ss-stub`、`x-tt-dt`、UA、body 字节）。
+- **验收判据**：`POST player/v1`（或 `multi_video_model/v1/`）返回非空模型；且与 `video_tab` 的模型**逐字段一致**（码阶、`vwidth/vheight`、时长、`spade_a`/`kid`）。不一致就以 video_tab 为准。
+- **停止条件**：如果真机上 POST 也不通、而 video_tab 正常，说明服务端已按账号/设备白名单收口 —— 停止投入，把这条结案成「POST 仅真机可见」。
+
+### 38. MuMu 15 开 root 的正确姿势（本次实测）
+
+- **背景**：要在模拟器里读 `红果` 的 `shared_prefs`（设备身份）必须 root。
+- **步骤**：
+  1. 关掉模拟器（`MuMuManager.exe control -v 0 shutdown`）；
+  2. `MuMuManager.exe setting -v 0 -k root_permission -val true`（这是写进 `vm_config.json` 的 `vm.root`）；
+  3. `MuMuManager.exe control -v 0 launch`，等 20 秒；
+  4. `adb connect 127.0.0.1:16384` → `adb root` → `adb shell id` 得到 **`uid=0(root) … context=u:r:su:s0`**（MuMu 的 root 是让 adbd 以 root 跑，不是装 su；`which su` 查不到是正常的）。
+- **注意**：模拟器每次重启后要重新 `adb root`；MuMu 15.0 自带 KernelSU 管理器（`me.weishu.kernelsu`），装模块走它。
+- **能拿到什么**：`/data/data/com.phoenix.read/shared_prefs/ug_install_settings_pref.xml` 里的 `device_id / install_id / klink_egdi / cdid / openudid / clientudid / device_token`，`cookieStore.xml` 里的 `ttreq`。这些都是凭据，只落本地文件，不进版本库、不进报告。
+
+### 39. 其它技术债（不急）
+
+1. **x-medusa 摘要变体只覆盖 2/16**（§31）：现在靠换 body 字节重投，`video_tab` 一次命中是因为它是 GET（无 body，变体只受查询串影响）。要彻底解决还是得还原那台字节码 VM —— 与 §37 是同一件事，等真机一并处理。
+2. **SO 的 ARM64 静态分析工具链**：本机没有 IDA / radare2（`scoop install radare2` 可装）。§36 的结论是用 Python（`capstone` / `pyelftools`，都已可用）+ unidbg 得出的，够用；要深入反 VM 再装。
