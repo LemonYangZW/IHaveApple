@@ -2,6 +2,14 @@
 
 本项目的版本变更都记录在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.2.1] - 2026-12-19
+
+### 修复
+
+- **高 DPI 笔记本画面错位与裁切**：为 `SwapChainPanel` 绑定的 DXGI Composition SwapChain 补齐 `IDXGISwapChain2::SetMatrixTransform` 反向缩放矩阵（`1 / CompositionScaleX`, `1 / CompositionScaleY`），并在窗口尺寸或跨屏 DPI 变化时实时同步，彻底解决 125% / 150% / 175% / 200% 缩放笔记本上画面被二次放大、顶部露出大块黑边及右侧字幕偏移裁切的问题。
+- **弹幕追尾重叠与字号优化**：重写 `DanmakuLayoutEngine` 分道约束，同时检查右边缘入口间隔与长短弹幕速度差防追尾，满道时优雅丢弃超密弹幕确保零重叠；收窄弹幕字号（12–15px）与顶部安全带（11%–42%）。
+- **窄窗口控件栏裁切与进度条样式**：按高 DPI 笔记本逻辑宽度（340–480 DIP）收紧多档自适应按钮折叠阈值，确保右侧「全屏」与「选集」永不挤出窗口；覆盖 WinUI 3 默认蓝色进度条滑块为海棠红精致圆点。
+
 ## [v0.2.0] - 2026-12-19
 
 ### 重大变更（C# WinUI 3 全量重构）

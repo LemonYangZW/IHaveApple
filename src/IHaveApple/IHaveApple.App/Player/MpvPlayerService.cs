@@ -32,6 +32,8 @@ public sealed class MpvPlayerService : IDisposable
     private IntPtr _attachedSwapChain;
     private int _lastCompWidth;
     private int _lastCompHeight;
+    private double _lastScaleX = 1.0;
+    private double _lastScaleY = 1.0;
     private long _loadGeneration;
     private bool _firstFrameSignaled;
     private VideoQualityPreset _activePreset = VideoQualityPreset.Cinema;
@@ -213,13 +215,25 @@ public sealed class MpvPlayerService : IDisposable
     {
         if (_mpv == IntPtr.Zero || _disposed) return;
 
-        var pxW = Math.Max(64, (int)Math.Round(dipWidth * Math.Max(0.5, scaleX)));
-        var pxH = Math.Max(64, (int)Math.Round(dipHeight * Math.Max(0.5, scaleY)));
-        if (pxW == _lastCompWidth && pxH == _lastCompHeight) return;
+        var sx = Math.Max(0.5, scaleX);
+        var sy = Math.Max(0.5, scaleY);
+        var scaleChanged = Math.Abs(sx - _lastScaleX) > 0.001 || Math.Abs(sy - _lastScaleY) > 0.001;
+        _lastScaleX = sx;
+        _lastScaleY = sy;
 
-        _lastCompWidth = pxW;
-        _lastCompHeight = pxH;
-        LibMpvNative.SetPropertyString(_mpv, "d3d11-composition-size", $"{pxW}x{pxH}");
+        var pxW = Math.Max(64, (int)Math.Round(dipWidth * sx));
+        var pxH = Math.Max(64, (int)Math.Round(dipHeight * sy));
+        if (pxW != _lastCompWidth || pxH != _lastCompHeight)
+        {
+            _lastCompWidth = pxW;
+            _lastCompHeight = pxH;
+            LibMpvNative.SetPropertyString(_mpv, "d3d11-composition-size", $"{pxW}x{pxH}");
+        }
+
+        if (_attachedSwapChain != IntPtr.Zero && (scaleChanged || pxW == _lastCompWidth))
+        {
+            _ = SwapChainPanelExtensions.SetSwapChainInverseScale(_attachedSwapChain, _lastScaleX, _lastScaleY);
+        }
     }
 
     public void Load(string url, double startSeconds = 0, bool autoPlay = true)
@@ -317,7 +331,14 @@ public sealed class MpvPlayerService : IDisposable
             try
             {
                 var hr = _panel.AttachSwapChain(swapChainPtr);
-                AppLogger.Info($"[mpv] SetSwapChain(0x{swapChainPtr.ToInt64():X}) -> HR=0x{hr:X} preset={_activePreset}");
+                var sx = Math.Max(0.5, _panel.CompositionScaleX);
+                var sy = Math.Max(0.5, _panel.CompositionScaleY);
+                var mHr = SwapChainPanelExtensions.SetSwapChainInverseScale(swapChainPtr, sx, sy);
+                if (_panel.ActualWidth > 0 && _panel.ActualHeight > 0)
+                {
+                    UpdateCompositionSize(_panel.ActualWidth, _panel.ActualHeight, sx, sy);
+                }
+                AppLogger.Info($"[mpv] SetSwapChain(0x{swapChainPtr.ToInt64():X}) -> HR=0x{hr:X} MatrixHR=0x{mHr:X} scale={sx:0.##}x{sy:0.##} preset={_activePreset}");
             }
             catch (Exception ex)
             {

@@ -140,12 +140,26 @@
         <Setter Property="FontSize" Value="12" />
     </Style>
 
+    <!-- 覆盖 WinUI 3 Slider 默认蓝色滑块，统一为海棠红精致圆点进度条 -->
+    <SolidColorBrush x:Key="SliderTrackFill" Color="#4AF3EDE6" />
+    <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#66F3EDE6" />
+    <SolidColorBrush x:Key="SliderTrackFillPressed" Color="#66F3EDE6" />
+    <SolidColorBrush x:Key="SliderTrackValueFill" Color="{StaticResource CrabappleColor}" />
+    <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="{StaticResource CrabappleColor}" />
+    <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="{StaticResource CrabappleDeepColor}" />
+    <SolidColorBrush x:Key="SliderThumbBackground" Color="{StaticResource SubtitleColor}" />
+    <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="{StaticResource CrabappleColor}" />
+    <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="{StaticResource CrabappleDeepColor}" />
+    <x:Double x:Key="SliderHorizontalThumbWidth">12</x:Double>
+    <x:Double x:Key="SliderHorizontalThumbHeight">12</x:Double>
+    <CornerRadius x:Key="SliderThumbCornerRadius">6</CornerRadius>
+
     <!-- 细长海棠红进度条滑块 -->
     <Style x:Key="CinemaSliderStyle" TargetType="Slider">
         <Setter Property="Foreground" Value="{StaticResource CrabappleBrush}" />
-        <Setter Property="Background" Value="{StaticResource LineBrush}" />
+        <Setter Property="Background" Value="#4AF3EDE6" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="MinHeight" Value="20" />
+        <Setter Property="MinHeight" Value="18" />
     </Style>
 
 </ResourceDictionary>

@@ -40,9 +40,9 @@ public sealed partial class DanmakuOverlay : UserControl
             var tb = new TextBlock
             {
                 FontFamily = font,
-                FontSize = 15,
+                FontSize = 14,
                 Foreground = brush,
-                Opacity = 0.92,
+                Opacity = 0.84,
                 Visibility = Visibility.Collapsed,
                 IsHitTestVisible = false
             };

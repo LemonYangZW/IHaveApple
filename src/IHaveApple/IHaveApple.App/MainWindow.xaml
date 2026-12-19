@@ -289,11 +289,11 @@
                 </StackPanel>
 
                 <!-- 56px 播放控件栏 -->
-                <Grid x:Name="ControlsBarGrid" Padding="12,4,12,8">
+                <Grid x:Name="ControlsBarGrid" Padding="10,2,10,8">
                     <Grid.Background>
                         <LinearGradientBrush x:Name="ControlsBarGradient" StartPoint="0,0" EndPoint="0,1">
                             <GradientStop Color="#CC141016" Offset="0.0" />
-                            <GradientStop Color="#EB141016" Offset="1.0" />
+                            <GradientStop Color="#F5141016" Offset="1.0" />
                         </LinearGradientBrush>
                     </Grid.Background>
                     <Grid.RowDefinitions>

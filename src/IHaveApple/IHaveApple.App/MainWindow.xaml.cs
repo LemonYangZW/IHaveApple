@@ -1158,19 +1158,26 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private bool _compactTimecode;
+
     private void UpdateResponsiveControls(double width)
     {
-        var narrow = width < 390;
-        var ultraNarrow = width < 320;
-        QualityBtn.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        FitVideoBtn.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-        SpeedBtn.Visibility = ultraNarrow ? Visibility.Collapsed : Visibility.Visible;
-        VolumeBtn.Visibility = ultraNarrow ? Visibility.Collapsed : Visibility.Visible;
+        // 按 125%–200% 笔记本逻辑宽度（常见 340–460 DIP）逐档优雅收起次要按钮，确保最右侧「全屏」永不裁切
+        QualityBtn.Visibility = width < 480 ? Visibility.Collapsed : Visibility.Visible;
+        FitVideoBtn.Visibility = width < 450 ? Visibility.Collapsed : Visibility.Visible;
+        SpeedBtn.Visibility = width < 415 ? Visibility.Collapsed : Visibility.Visible;
+        VolumeBtn.Visibility = width < 380 ? Visibility.Collapsed : Visibility.Visible;
+        FavoriteBtn.Visibility = width < 345 ? Visibility.Collapsed : Visibility.Visible;
+        DanmakuBtn.Visibility = width < 315 ? Visibility.Collapsed : Visibility.Visible;
+        _compactTimecode = width < 435;
+        UpdateTimecode(_player.Position, SeekSlider.Maximum);
     }
 
     private void UpdateTimecode(double pos, double dur)
     {
-        TimecodeText.Text = $"{FormatTime(pos)} / {FormatTime(dur)}";
+        TimecodeText.Text = _compactTimecode
+            ? FormatTime(pos)
+            : $"{FormatTime(pos)} / {FormatTime(dur)}";
     }
 
     private static string FormatTime(double sec)

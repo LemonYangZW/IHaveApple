@@ -87,6 +87,38 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void DanmakuLayoutEngine_PreventsOvertakingAndDropsExcessDenseItems()
+    {
+        var engine = new DanmakuLayoutEngine();
+        engine.UpdateViewport(360, 640); // 150% 笔记本逻辑尺寸
+        var dense = new List<DanmakuItem>();
+        for (var i = 0; i < 40; i++)
+        {
+            dense.Add(new DanmakuItem
+            {
+                Id = i.ToString(),
+                Text = i % 2 == 0 ? "1000集[捂脸]" : "这集，我高低得看看，这下有的看了[爱慕]这1000集留住了我",
+                OffsetMs = 1000 + i * 60
+            });
+        }
+        engine.SetItems(dense);
+
+        var active = new List<ActiveDanmaku>();
+        engine.ComputeActive(3500, active);
+
+        // 同一轨道内的任意两条弹幕在屏幕上绝不发生水平像素重叠
+        foreach (var laneGroup in active.GroupBy(a => a.Lane))
+        {
+            var ordered = laneGroup.OrderBy(a => a.X).ToList();
+            for (var i = 1; i < ordered.Count; i++)
+            {
+                var prevRight = ordered[i - 1].X + DanmakuLayoutEngine.EstimateTextWidth(ordered[i - 1].Text, engine.FontSize);
+                Assert.True(prevRight <= ordered[i].X + 1, $"Overlap in lane {laneGroup.Key}: prevRight={prevRight}, nextX={ordered[i].X}");
+            }
+        }
+    }
+
+    [Fact]
     public void SettingsStore_RecoversFromBackupWhenPrimaryCorrupted()
     {
         var tempFile = Path.Combine(Path.GetTempPath(), $"iha_bak_{Guid.NewGuid():N}.json");
