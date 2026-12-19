@@ -33,14 +33,17 @@ OutputDir=..\dist
 OutputBaseFilename=IHaveApple-Setup-{#AppTag}-win64
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\IHaveApple.exe
-Compression=lzma2/max
+Compression=lzma2/ultra64
+InternalCompressLevel=ultra64
 SolidCompression=yes
-; 多线程压缩：默认单线程，CI 上光压缩就要近 2 分钟。官方建议每个块线程配 2 个核，GitHub Windows 机器 4 核 → 2 个线程；
-; 按 64 MB 分块（文档要求不超过「数据总量 / 线程数」），分块会让安装包略大一点。
-; 多线程要的内存超出 32 位编译器的上限，放到独立的 64 位进程里压
-LZMANumBlockThreads=2
-LZMABlockSize=65536
+; 极致压缩配置：单流 128 MB 字典 + 273 FastBytes + 二叉树匹配（BT），启用 64 位独立压缩进程。
+; 不做分块（LZMANumBlockThreads=1），跨全部 DLL/EXE/字体全局去重，端侧解压仅需 ~130 MB 内存，兼容 CI 与普通 Win10/11 设备。
 LZMAUseSeparateProcess=yes
+LZMANumBlockThreads=1
+LZMAAlgorithm=1
+LZMADictionarySize=131072
+LZMANumFastBytes=273
+LZMAMatchFinder=BT
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

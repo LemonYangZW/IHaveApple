@@ -2,6 +2,18 @@
 
 本项目的版本变更都记录在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.2.0] - 2026-12-19
+
+### 重大变更（C# WinUI 3 全量重构）
+
+- **桌面端重构为 C# (.NET 9 + WinUI 3)**：彻底摆脱 Python / PySide6 / Qt6 运行时与 GIL 锁竞争，安装包体积通过 `.NET 9` IL Trimming、单字重字体精简、WindowsAppSDK 冗余裁剪与 Inno Setup 64 位单流 `lzma2/ultra64`（128 MB 字典）极限压缩至约 **60 MB**（全自包含，开箱即用）。
+- **零拷贝 GPU 影院级画质管线**：`libmpv` 切换为 `vo=gpu-next` + `gpu-context=d3d11` + `d3d11-output-mode=composition` + `hwdec=auto-safe (d3d11va)`，直接零拷贝绑定 WinUI 3 `SwapChainPanel`；启用 16-bit 浮点管线（`rgba16f`）、`ewa_lanczossharp` 缩放、线性抗摩尔纹、`deband` 暗场去色带、`fruit` 高阶抖动与 `bt.2446a` 色调映射，设置页支持「影院精修 / 极致超清 / 极速省电」三档实时热切换。
+- **纯 Go CENC-AES-CTR 原地解密（去除 220 MB `ffmpeg.exe`）**：`ohgd` 内置 ISO-BMFF（MP4 / fMP4）AES-NI 原地解密器并带 `panic` 隔离，不再依赖外部 `ffmpeg.exe`，落盘即支持任意进度跳转。
+- **弱网强化与零加载感缓存体系**：
+  - `ohgd` 新增 `HTTP Range` 断点续传、15 秒半开连接防假死、指数退避重试与后台预热并发限流（不抢占当前播放带宽），新增 `/v1/cache/index` 离线索引。
+  - 客户端新增分集表磁盘持久化与本地已解密 MP4 **0ms 直读快路径**（断网仍可秒开已缓存剧集）、250ms 防加载圈闪烁延迟、`libmpv` 60 秒大缓冲与底层 TCP 自动重连、Windows 断网无打扰提示与联网自动续播；设置页支持调节预载集数（3/5/8 集）与缓存上限（1/2/4/8 GB）。
+- **桌面生态与稳定性加固**：新增单实例互斥唤醒、播放错误与 12 秒缓冲死锁自动重连续播、`ohgd` JobObject 托管与崩溃自动拉起、配置 `.bak` 双备份防损、1.5 MB 自动轮转日志、长按画面 2.0× 快进、Windows 系统媒体控制（SMTC）及真正生效的防息屏（`SetThreadExecutionState`）。
+
 ## [v0.1.19] - 2026-12-03
 
 ### 修复

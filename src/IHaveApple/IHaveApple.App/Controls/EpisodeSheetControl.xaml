@@ -1,0 +1,71 @@
+<UserControl
+    x:Class="IHaveApple.Controls.EpisodeSheetControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="RootGrid" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="40" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶部 40px 透明渐变到 ScrimDeep，无硬边 -->
+        <Border Grid.Row="0">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#00141016" Offset="0.0" />
+                    <GradientStop Color="#F0141016" Offset="1.0" />
+                </LinearGradientBrush>
+            </Border.Background>
+        </Border>
+
+        <!-- 主体与控件栏无缝融成一体 -->
+        <Grid Grid.Row="1" Background="{StaticResource ScrimDeepBrush}" Padding="16,0,16,12">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <!-- 标题行 -->
+            <Grid Grid.Row="0" Margin="0,0,0,8">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBlock Text="选集"
+                               FontFamily="{StaticResource UiBoldFont}"
+                               FontSize="17"
+                               Foreground="{StaticResource SubtitleBrush}" />
+                    <TextBlock x:Name="TotalText"
+                               Text=""
+                               FontFamily="{StaticResource UiFont}"
+                               FontSize="12"
+                               Foreground="{StaticResource AsideBrush}"
+                               VerticalAlignment="Bottom"
+                               Margin="0,0,0,2" />
+                </StackPanel>
+                <Button HorizontalAlignment="Right"
+                        Style="{StaticResource CinemaIconButtonStyle}"
+                        Content="&#xE711;"
+                        FontSize="12"
+                        ToolTipService.ToolTip="关闭选集 (E)"
+                        Click="OnCloseClicked" />
+            </Grid>
+
+            <!-- 胶囊分页栏（每页 30 集） -->
+            <ScrollViewer Grid.Row="1"
+                          x:Name="PageScroller"
+                          HorizontalScrollMode="Auto"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollMode="Disabled"
+                          Margin="0,0,0,10">
+                <StackPanel x:Name="PageTabsPanel" Orientation="Horizontal" Spacing="8" />
+            </ScrollViewer>
+
+            <!-- 6 列数字方格（得意黑集号） -->
+            <ScrollViewer Grid.Row="2"
+                          MaxHeight="280"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollMode="Disabled">
+                <Grid x:Name="EpisodeGridPanel" ColumnSpacing="8" RowSpacing="8" />
+            </ScrollViewer>
+        </Grid>
+    </Grid>
+</UserControl>

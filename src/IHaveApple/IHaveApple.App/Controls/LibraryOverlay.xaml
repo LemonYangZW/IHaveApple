@@ -1,0 +1,68 @@
+<UserControl
+    x:Class="IHaveApple.Controls.LibraryOverlay"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid x:Name="RootGrid"
+          Visibility="Collapsed"
+          Background="{StaticResource CurtainBrush}"
+          Padding="16,12,16,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶栏：左侧返回（避免与右上角关闭窗口冲突）+ 三标签 -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Style="{StaticResource CinemaIconButtonStyle}"
+                        Content="&#xE72B;"
+                        ToolTipService.ToolTip="返回播放 (Esc)"
+                        Click="OnBackClicked" />
+                <Button x:Name="TabSearchBtn" Content="搜索" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabSearchClicked" />
+                <Button x:Name="TabHistoryBtn" Content="历史" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabHistoryClicked" />
+                <Button x:Name="TabFavoritesBtn" Content="收藏" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabFavoritesClicked" />
+            </StackPanel>
+        </Grid>
+
+        <!-- 搜索框与最近搜索 -->
+        <StackPanel x:Name="SearchHeader" Grid.Row="1" Spacing="8" Margin="0,0,0,12">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="SearchBox"
+                         Grid.Column="0"
+                         PlaceholderText="搜剧名或关键词..."
+                         Background="{StaticResource WingBrush}"
+                         Foreground="{StaticResource SubtitleBrush}"
+                         BorderBrush="{StaticResource LineBrush}"
+                         CornerRadius="8"
+                         KeyDown="OnSearchKeyDown" />
+                <Button Grid.Column="1"
+                        Content="搜索"
+                        Style="{StaticResource CinemaPrimaryButtonStyle}"
+                        Click="OnSearchSubmitClicked" />
+            </Grid>
+            <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                <StackPanel x:Name="RecentChipsPanel" Orientation="Horizontal" Spacing="6" />
+            </ScrollViewer>
+        </StackPanel>
+
+        <!-- 列表内容 -->
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="ItemsPanel" Spacing="8" />
+        </ScrollViewer>
+
+        <!-- 空态 / 加载提示 -->
+        <TextBlock x:Name="EmptyHintText"
+                   Grid.Row="2"
+                   Visibility="Collapsed"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   FontFamily="{StaticResource UiFont}"
+                   FontSize="14"
+                   Foreground="{StaticResource AsideBrush}" />
+    </Grid>
+</UserControl>

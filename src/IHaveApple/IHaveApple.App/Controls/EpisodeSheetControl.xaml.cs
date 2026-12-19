@@ -1,0 +1,214 @@
+using Microsoft.UI;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+
+namespace IHaveApple.Controls;
+
+public sealed partial class EpisodeSheetControl : UserControl
+{
+    private const int PageSize = 30;
+    private const int Columns = 6;
+
+    private int _totalEpisodes;
+    private int _currentEpisode;
+    private int _currentPage;
+    private double _progressFraction;
+    private Border? _activeProgressBar;
+
+    public bool IsOpen => RootGrid.Visibility == Visibility.Visible;
+
+    public event Action<int>? EpisodePicked;
+    public event Action? CloseRequested;
+
+    public EpisodeSheetControl()
+    {
+        InitializeComponent();
+    }
+
+    public void Open(int totalEpisodes, int currentEpisode, double progressFraction)
+    {
+        _totalEpisodes = Math.Max(0, totalEpisodes);
+        _currentEpisode = Math.Clamp(currentEpisode, 0, Math.Max(0, _totalEpisodes - 1));
+        _progressFraction = Math.Clamp(progressFraction, 0, 1);
+        _currentPage = _currentEpisode / PageSize;
+
+        TotalText.Text = _totalEpisodes > 0 ? $"共 {_totalEpisodes} 集" : "";
+        RootGrid.Visibility = Visibility.Visible;
+        RebuildTabs();
+        RebuildGrid();
+    }
+
+    public void Close()
+    {
+        RootGrid.Visibility = Visibility.Collapsed;
+    }
+
+    public void UpdateActiveEpisode(int currentEpisode, double progressFraction)
+    {
+        var page = Math.Max(0, currentEpisode) / PageSize;
+        _currentEpisode = currentEpisode;
+        _progressFraction = Math.Clamp(progressFraction, 0, 1);
+
+        if (!IsOpen) return;
+
+        if (page != _currentPage)
+        {
+            _currentPage = page;
+            RebuildTabs();
+            RebuildGrid();
+        }
+        else
+        {
+            RebuildGrid();
+        }
+    }
+
+    public void UpdateLiveProgress(double fraction)
+    {
+        _progressFraction = Math.Clamp(fraction, 0, 1);
+        if (_activeProgressBar is not null && _activeProgressBar.Parent is Grid parent && parent.ActualWidth > 0)
+        {
+            _activeProgressBar.Width = parent.ActualWidth * _progressFraction;
+        }
+    }
+
+    private void RebuildTabs()
+    {
+        PageTabsPanel.Children.Clear();
+        if (_totalEpisodes <= PageSize)
+        {
+            PageScroller.Visibility = Visibility.Collapsed;
+            return;
+        }
+        PageScroller.Visibility = Visibility.Visible;
+
+        var pageCount = (_totalEpisodes + PageSize - 1) / PageSize;
+        var activeBg = (Brush)Application.Current.Resources["CrabappleDeepBrush"];
+        var idleBg = (Brush)Application.Current.Resources["Subtitle08Brush"];
+        var subtitleBrush = (Brush)Application.Current.Resources["SubtitleBrush"];
+        var asideBrush = (Brush)Application.Current.Resources["AsideBrush"];
+        var uiMedium = (FontFamily)Application.Current.Resources["UiMediumFont"];
+
+        for (var p = 0; p < pageCount; p++)
+        {
+            var start = p * PageSize + 1;
+            var end = Math.Min(_totalEpisodes, (p + 1) * PageSize);
+            var pageIdx = p;
+            var isCurrent = p == _currentPage;
+
+            var btn = new Button
+            {
+                Content = $"{start}-{end}",
+                Height = 28,
+                Padding = new Thickness(12, 0, 12, 0),
+                CornerRadius = new CornerRadius(14),
+                BorderThickness = new Thickness(0),
+                Background = isCurrent ? activeBg : idleBg,
+                Foreground = isCurrent ? subtitleBrush : asideBrush,
+                FontFamily = uiMedium,
+                FontSize = 12
+            };
+            btn.Click += (_, _) =>
+            {
+                _currentPage = pageIdx;
+                RebuildTabs();
+                RebuildGrid();
+            };
+            PageTabsPanel.Children.Add(btn);
+        }
+    }
+
+    private void RebuildGrid()
+    {
+        EpisodeGridPanel.Children.Clear();
+        EpisodeGridPanel.RowDefinitions.Clear();
+        EpisodeGridPanel.ColumnDefinitions.Clear();
+        _activeProgressBar = null;
+
+        if (_totalEpisodes <= 0) return;
+
+        for (var c = 0; c < Columns; c++)
+            EpisodeGridPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var start = _currentPage * PageSize;
+        var count = Math.Min(PageSize, _totalEpisodes - start);
+        var rows = (count + Columns - 1) / Columns;
+        for (var r = 0; r < rows; r++)
+            EpisodeGridPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) });
+
+        var displayFont = (FontFamily)Application.Current.Resources["DisplayFont"];
+        var crabapple = (Brush)Application.Current.Resources["CrabappleBrush"];
+        var cellBg = (Brush)Application.Current.Resources["Subtitle08Brush"];
+        var subtitle = (Brush)Application.Current.Resources["SubtitleBrush"];
+        var aside = (Brush)Application.Current.Resources["AsideBrush"];
+        var white25 = (Brush)Application.Current.Resources["Subtitle25Brush"];
+
+        for (var i = 0; i < count; i++)
+        {
+            var epIdx = start + i;
+            var isCurrent = epIdx == _currentEpisode;
+            var isWatched = epIdx < _currentEpisode;
+
+            var cellGrid = new Grid
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch
+            };
+
+            var numText = new TextBlock
+            {
+                Text = (epIdx + 1).ToString(),
+                FontFamily = displayFont,
+                FontSize = 18,
+                Foreground = isCurrent ? subtitle : (isWatched ? aside : subtitle),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            cellGrid.Children.Add(numText);
+
+            if (isCurrent)
+            {
+                var track = new Grid
+                {
+                    Height = 3,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Background = white25
+                };
+                var fill = new Border
+                {
+                    Height = 3,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Background = new SolidColorBrush(Colors.White),
+                    Width = 0
+                };
+                track.SizeChanged += (_, args) => fill.Width = args.NewSize.Width * _progressFraction;
+                track.Children.Add(fill);
+                cellGrid.Children.Add(track);
+                _activeProgressBar = fill;
+            }
+
+            var btn = new Button
+            {
+                Content = cellGrid,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                VerticalContentAlignment = VerticalAlignment.Stretch,
+                Padding = new Thickness(0),
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(8),
+                Background = isCurrent ? crabapple : cellBg
+            };
+            var captured = epIdx;
+            btn.Click += (_, _) => EpisodePicked?.Invoke(captured);
+
+            Grid.SetRow(btn, i / Columns);
+            Grid.SetColumn(btn, i % Columns);
+            EpisodeGridPanel.Children.Add(btn);
+        }
+    }
+
+    private void OnCloseClicked(object sender, RoutedEventArgs e) => CloseRequested?.Invoke();
+}

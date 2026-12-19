@@ -1,6 +1,6 @@
 name: release
 
-# 推送 v* 标签：打包 Windows 版并发布到同名 Release。手动运行只打包，产物在 Actions 的 artifact 里
+# 推送 v* 标签：打包 Windows 版（C# WinUI 3 + 纯 Go ohgd）并发布到同名 Release。
 on:
   push:
     tags: ["v*"]
@@ -14,40 +14,39 @@ jobs:
     runs-on: windows-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      MPV_TAG: "20261111"                                 # shinchiro/mpv-winbuild-cmake 的发布
-      # BtbN/FFmpeg-Builds 的 latest 发布。用 LGPL 静态版：只做解密转封装、HEIC 封面转码和抽首帧，
-      # 用不到 GPL 版多出的 x264 / x265 等编码器，ffmpeg.exe 从 160 MB 降到 128 MB
-      FFMPEG_ASSET: ffmpeg-n8.1-latest-win64-lgpl-8.1.zip
+      MPV_TAG: "20261111"
     steps:
       - uses: actions/checkout@v7
 
-      # 不开 pip / Go 缓存：实测恢复缓存比直接装还慢（PySide6 的时间花在解包安装，Go 缓存主要是标准库编译结果），
-      # 结束时还要额外保存缓存
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-dotnet@v4
         with:
-          python-version: "3.13"
+          dotnet-version: "9.0.x"
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: sdk/hgd/go.mod
           cache: false
 
-      - name: 测试内置签名
-        working-directory: sdk/openhongguo
-        run: go test ./internal/protocol/sign ./sdk/model
+      - name: 运行 C# 与 Go 单元测试
+        shell: pwsh
+        run: |
+          dotnet test src/IHaveApple/IHaveApple.Tests/IHaveApple.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location sdk/hgd
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location sdk/openhongguo
+          go test ./internal/protocol/sign ./sdk/model
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
 
-      - name: 安装 Python 依赖
-        run: pip install -r prototype/requirements.txt pyinstaller
-
-      - name: 下载 libmpv 和 ffmpeg
+      - name: 下载 libmpv
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force deps | Out-Null
           gh release download $env:MPV_TAG -R shinchiro/mpv-winbuild-cmake -p "mpv-dev-x86_64-2*.7z" -D deps
           7z x (Get-Item deps/mpv-dev-*.7z).FullName -odeps/mpv libmpv-2.dll -r
-          gh release download latest -R BtbN/FFmpeg-Builds -p $env:FFMPEG_ASSET -D deps
-          # 只解出 ffmpeg.exe（Expand-Archive 解整个包又慢又多出 ffplay / ffprobe）
-          7z e "deps/$env:FFMPEG_ASSET" -odeps/ffmpeg ffmpeg.exe -r
 
       - name: 准备 Inno Setup
         shell: pwsh
@@ -66,31 +65,28 @@ jobs:
           }
           $iscc = Find-Iscc
           if (-not $iscc) {
-            Write-Host "环境里没有 Inno Setup，安装最新版"
             choco install innosetup -y --no-progress
             $iscc = Find-Iscc
           }
           if (-not $iscc) { throw "找不到 ISCC.exe" }
           "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host "ISCC：$iscc"
 
       - name: 打包
         shell: pwsh
         run: |
           $ver = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
           $mpv = (Get-ChildItem deps/mpv -Recurse -Filter libmpv-2.dll | Select-Object -First 1).FullName
-          $ff  = (Get-ChildItem deps/ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1).FullName
-          ./scripts/build-windows.ps1 -Version $ver -Mpv $mpv -Ffmpeg $ff -Iscc $env:ISCC
+          ./scripts/build-windows.ps1 -Version $ver -Mpv $mpv -Iscc $env:ISCC
 
       - uses: actions/upload-artifact@v7
         with:
           name: IHaveApple-win64
           path: dist/*.exe
 
-      - name: 验证发行包使用内置签名
+      - name: 验证发行包使用内置签名且无冗余依赖
         shell: pwsh
         run: |
-          $cfg = Get-Content dist/IHaveApple/hgd/config.json -Raw | ConvertFrom-Json
+          $cfg = Get-Content dist/IHaveApple/hgd/config.json -Raw -Encoding UTF8 | ConvertFrom-Json
           if ($cfg.signer_url) { throw "发行包不应依赖外部签名服务：signer_url=$($cfg.signer_url)" }
           if (-not (Test-Path dist/IHaveApple/hgd/ohgd.exe)) { throw "发行包缺少 hgd/ohgd.exe" }
           if (-not (Get-Item dist/IHaveApple-Setup-*.exe)) { throw "发行包缺少安装包" }

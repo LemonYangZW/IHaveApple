@@ -2,10 +2,10 @@
 
 沉浸式竖屏短剧播放器（Windows）。整个应用只有一个播放界面：窗口锁定 9:16，画面铺满窗口，标题栏和控件叠加在画面上、鼠标静止后自动隐藏。
 
-- 上下拖动画面，像刷短视频一样跟手切换；滚轮、↑↓ 键同样可以切换
+- 上下拖动画面，像刷短视频一样跟手切换；长按画面 2 倍速快进；滚轮、↑↓ 键同样可以切换
 - 自动预载接下来 5 个节目，切换基本无缝
-- 选集面板、搜索、观看历史、设置（快捷键、自动连播、最小化暂停等）
-- 播放内核是 libmpv，界面是 Qt 6 QML
+- 选集面板、搜索、观看历史、收藏夹、弹幕、系统媒体控制（SMTC）、老板键、防息屏、最小化托盘
+- 播放内核是 `libmpv`（D3D11 DirectComposition 零拷贝 GPU 硬解 `d3d11va`），界面是 **C# .NET 9 + WinUI 3**，片源服务 `ohgd` 已内置纯 Go CENC-AES-CTR 解密（无需 `ffmpeg.exe`）
 
 设计文档见 [docs/windows-ui-design.md](docs/windows-ui-design.md)；踩过的坑与实测结论见 [docs/pitfalls.md](docs/pitfalls.md)，2026-12-02 那次「全站播不了」的复盘见 [docs/lessons-2026-12-02.md](docs/lessons-2026-12-02.md)。
 

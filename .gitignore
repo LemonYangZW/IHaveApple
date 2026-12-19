@@ -17,6 +17,9 @@ sdk/hgd/cache/
 build/
 dist/
 *.spec
+src/**/bin/
+src/**/obj/
+.vs/
 
 # CI 下载的依赖
 deps/

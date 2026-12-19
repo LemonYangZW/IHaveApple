@@ -34,6 +34,7 @@ import (
 	"github.com/beilunyang/openhongguo/adapters"
 	"github.com/beilunyang/openhongguo/sdk"
 	"github.com/beilunyang/openhongguo/sdk/model"
+	"hgd/internal/cenc"
 )
 
 var (
@@ -66,9 +67,13 @@ type app struct {
 	ff    string
 	cache string
 
-	mu       sync.Mutex
-	warming  map[string]bool // 正在预热/流式的集
-	lastFeed []feedItem
+	dlClient   *http.Client
+	prewarmSem chan struct{} // 限制后台预热并发，避免弱网抢占当前播放带宽
+
+	mu          sync.Mutex
+	warming     map[string]bool          // 正在预热/流式的集
+	warmingDone map[string]chan struct{} // 同集并发下载复用
+	lastFeed    []feedItem
 }
 
 type feedItem struct {
@@ -172,8 +177,12 @@ func main() {
 	flag.Parse()
 	applyConfig(*configPath)
 
-	if _, err := exec.LookPath(*ffmpegBin); err != nil {
-		log.Fatalf("找不到 ffmpeg（%s）：%v\n提示：scoop install ffmpeg", *ffmpegBin, err)
+	ffPath := ""
+	if p, err := exec.LookPath(*ffmpegBin); err == nil {
+		ffPath = p
+		log.Printf("解密引擎：纯 Go 内置 CENC-AES-CTR（已检测到可选回退 ffmpeg：%s）", ffPath)
+	} else {
+		log.Printf("解密引擎：纯 Go 内置 CENC-AES-CTR（零外部 ffmpeg 依赖）")
 	}
 	if err := os.MkdirAll(*cacheDir, 0o755); err != nil {
 		log.Fatalf("创建缓存目录失败: %v", err)
@@ -198,7 +207,15 @@ func main() {
 
 	setupLog(*logPath, *cacheDir)
 
-	a := &app{cl: cl, ff: *ffmpegBin, cache: *cacheDir, warming: map[string]bool{}}
+	a := &app{
+		cl:          cl,
+		ff:          ffPath,
+		cache:       *cacheDir,
+		dlClient:    newResilientDownloadClient(15 * time.Second),
+		prewarmSem:  make(chan struct{}, 2),
+		warming:     map[string]bool{},
+		warmingDone: map[string]chan struct{}{},
+	}
 	a.trimCache()
 
 	mux := http.NewServeMux()
@@ -240,6 +257,7 @@ func main() {
 	mux.HandleFunc("GET /v1/play/{episodeID}", a.handlePlay)
 	mux.HandleFunc("GET /v1/stream/{episodeID}", a.handleStream)
 	mux.HandleFunc("GET /v1/cache/prewarm/{episodeID}", a.handlePrewarm)
+	mux.HandleFunc("GET /v1/cache/index", a.handleCacheIndex)
 	mux.HandleFunc("POST /v1/device/reset", a.handleResetDevice)
 
 	srv := &http.Server{Addr: *addr, Handler: withCORS(mux), ReadHeaderTimeout: 10 * time.Second}
@@ -717,7 +735,19 @@ func (a *app) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2) 未就绪：fragmented mp4 边解边发，同时后台落缓存
+	// 2) 未就绪：优先使用纯 Go 内存/文件 CENC-AES-CTR 原地解密落盘（零 ffmpeg 依赖，落盘即支持任意 seek）
+	if err := a.ensureCached(r.Context(), epID, st.Definition, st.URL, key); err == nil && a.cacheReady(epID, st.Definition) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Accept-Ranges", "bytes")
+		http.ServeFile(w, r, path)
+		return
+	}
+	if a.ff == "" {
+		writeErr(w, 502, "pure-go decrypt failed and ffmpeg unavailable", nil)
+		return
+	}
+
+	// 3) 可选回退：仅当本机存在 ffmpeg 且纯 Go 解密失败时，回退 fragmented mp4 实时流
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "no-store")
 	flusher, _ := w.(http.Flusher)
@@ -807,8 +837,41 @@ func (a *app) handlePrewarm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"episode_id": epID, "definition": st.Definition, "state": "ready"})
 		return
 	}
-	go a.fillCache(epID, st.Definition, st.URL, key)
+	go a.fillCacheBackground(epID, st.Definition, st.URL, key)
 	writeJSON(w, 202, map[string]any{"episode_id": epID, "definition": st.Definition, "state": "warming", "duration_seconds": pb.DurationSeconds})
+}
+
+// handleCacheIndex 瞬间返回本地所有已缓存分集清单，供客户端离线/弱网零延迟直播。
+func (a *app) handleCacheIndex(w http.ResponseWriter, r *http.Request) {
+	entries, err := os.ReadDir(a.cache)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"items": []any{}, "total_bytes": int64(0)})
+		return
+	}
+	type cacheEntry struct {
+		EpisodeID  string `json:"episode_id"`
+		Definition string `json:"definition"`
+		Size       int64  `json:"size"`
+	}
+	items := make([]cacheEntry, 0, len(entries))
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".mp4") {
+			continue
+		}
+		fi, ferr := e.Info()
+		if ferr != nil || fi.Size() <= 32*1024 {
+			continue
+		}
+		stem := strings.TrimSuffix(e.Name(), ".mp4")
+		epID, def, ok := strings.Cut(stem, "_")
+		if !ok || epID == "" || def == "" {
+			continue
+		}
+		items = append(items, cacheEntry{EpisodeID: epID, Definition: def, Size: fi.Size()})
+		total += fi.Size()
+	}
+	writeJSON(w, 200, map[string]any{"items": items, "total_bytes": total})
 }
 
 // ---------- 核心逻辑 ----------
@@ -886,7 +949,62 @@ func (a *app) cacheReady(epID, def string) bool {
 	return err == nil && fi.Size() > 32*1024
 }
 
-// fillCache 后台把整集参数处理并落盘为普通 mp4（可 seek）。
+// ensureCached 同步确保某集已落盘（若已有后台预热则复用其进度），供首播直接返回 Range MP4。
+func (a *app) ensureCached(ctx context.Context, epID, def, upstream, key string) error {
+	if a.cacheReady(epID, def) {
+		return nil
+	}
+	final := a.cachePath(epID, def)
+	a.mu.Lock()
+	done, busy := a.warmingDone[final]
+	a.mu.Unlock()
+	if busy && done != nil {
+		select {
+		case <-done:
+			if a.cacheReady(epID, def) {
+				return nil
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	a.fillCache(epID, def, upstream, key)
+	if a.cacheReady(epID, def) {
+		return nil
+	}
+	return errors.New("cache fill failed")
+}
+
+// downloadAndDecryptPureGo 用纯 Go 断点续传下载上游加密 MP4 并原地 AES-NI 解密。
+func (a *app) downloadAndDecryptPureGo(ctx context.Context, upstream, key, tmp string) error {
+	client := a.dlClient
+	if client == nil {
+		client = newResilientDownloadClient(15 * time.Second)
+	}
+	if err := downloadWithResume(ctx, client, upstream, tmp, 6); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if key != "" {
+		if err := cenc.DecryptFile(tmp, key); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+	}
+	return nil
+}
+
+// fillCacheBackground 后台低优先级预热（受 prewarmSem 限流，不抢占当前播放带宽）。
+func (a *app) fillCacheBackground(epID, def, upstream, key string) {
+	if a.cacheReady(epID, def) {
+		return
+	}
+	a.prewarmSem <- struct{}{}
+	defer func() { <-a.prewarmSem }()
+	a.fillCache(epID, def, upstream, key)
+}
+
+// fillCache 后台把整集解密并落盘为普通 mp4（支持任意 seek）。
 func (a *app) fillCache(epID, def, upstream, key string) {
 	final := a.cachePath(epID, def)
 	if a.cacheReady(epID, def) {
@@ -897,38 +1015,48 @@ func (a *app) fillCache(epID, def, upstream, key string) {
 		a.mu.Unlock()
 		return
 	}
+	done := make(chan struct{})
 	a.warming[final] = true
+	a.warmingDone[final] = done
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		delete(a.warming, final)
+		delete(a.warmingDone, final)
+		close(done)
 		a.mu.Unlock()
 	}()
 
 	tmp := final + ".part"
-	// -tls_verify 0：本机 ffmpeg(gyan/OpenSSL) 从 MSYS 的 CA 目录取证书，
-	// 而 ohgd 是纯 Windows 进程，拿不到那套路径 → 上游 CDN 一律报
-	// "Peer certificate failed verification"，/v1/stream 返回 0 字节。
-	// 上游地址本身带 token 签名、且时刻在变，这里跳过证书校验风险可控。
-	args := []string{"-v", "error", "-nostdin", "-y", "-tls_verify", "0"}
-	if key != "" {
-		args = append(args, "-decryption_key", key)
-	}
-	args = append(args,
-		"-i", upstream,
-		"-c", "copy",
-		"-movflags", "+faststart",
-		"-f", "mp4", tmp,
-	)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, a.ff, args...)
-	cmd.Stderr = logWriter("ffmpeg/fill " + epID)
-	if err := cmd.Run(); err != nil {
-		_ = os.Remove(tmp)
-		log.Printf("预热失败 %s: %v", epID, err)
-		return
+
+	// 优先纯 Go 解密（零 ffmpeg 进程、AES-NI 原地极速解密）
+	if err := a.downloadAndDecryptPureGo(ctx, upstream, key, tmp); err != nil {
+		log.Printf("纯 Go 解密回退 ep=%s: %v", epID, err)
+		if a.ff == "" {
+			_ = os.Remove(tmp)
+			return
+		}
+		args := []string{"-v", "error", "-nostdin", "-y", "-tls_verify", "0"}
+		if key != "" {
+			args = append(args, "-decryption_key", key)
+		}
+		args = append(args,
+			"-i", upstream,
+			"-c", "copy",
+			"-movflags", "+faststart",
+			"-f", "mp4", tmp,
+		)
+		cmd := exec.CommandContext(ctx, a.ff, args...)
+		cmd.Stderr = logWriter("ffmpeg/fill " + epID)
+		if ferr := cmd.Run(); ferr != nil {
+			_ = os.Remove(tmp)
+			log.Printf("预热失败 %s: %v", epID, ferr)
+			return
+		}
 	}
+
 	if fi, err := os.Stat(tmp); err != nil || fi.Size() < 32*1024 {
 		_ = os.Remove(tmp)
 		return
@@ -957,7 +1085,7 @@ func (a *app) warmFeed(items []feedItem) {
 			continue
 		}
 		_ = pb
-		a.fillCache(ep, st.Definition, st.URL, key)
+		a.fillCacheBackground(ep, st.Definition, st.URL, key)
 	}
 }
 

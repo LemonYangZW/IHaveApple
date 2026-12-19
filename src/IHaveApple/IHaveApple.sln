@@ -1,0 +1,24 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.12.35527.113
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "IHaveApple.App", "IHaveApple.App\IHaveApple.App.csproj", "{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E01}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "IHaveApple.Tests", "IHaveApple.Tests\IHaveApple.Tests.csproj", "{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E02}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E01}.Debug|x64.ActiveCfg = Debug|x64
+		{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E01}.Debug|x64.Build.0 = Debug|x64
+		{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E01}.Release|x64.ActiveCfg = Release|x64
+		{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E01}.Release|x64.Build.0 = Release|x64
+		{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E02}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E02}.Debug|x64.Build.0 = Debug|Any CPU
+		{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E02}.Release|x64.ActiveCfg = Release|Any CPU
+		{B4C5A1E2-8F3D-4B2A-9E6F-1A2B3C4D5E02}.Release|x64.Build.0 = Release|Any CPU
+	EndGlobalSection
+EndGlobal
