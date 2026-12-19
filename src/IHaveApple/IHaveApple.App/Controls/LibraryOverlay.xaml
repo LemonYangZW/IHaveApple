@@ -50,9 +50,13 @@
             </ScrollViewer>
         </StackPanel>
 
-        <!-- 列表内容 -->
+        <!-- 列表内容（宽屏自适应 2~3 列网格，居中限宽） -->
         <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-            <StackPanel x:Name="ItemsPanel" Spacing="8" />
+            <Grid x:Name="ItemsGrid"
+                  MaxWidth="1120"
+                  HorizontalAlignment="Stretch"
+                  ColumnSpacing="10"
+                  RowSpacing="10" />
         </ScrollViewer>
 
         <!-- 空态 / 加载提示 -->

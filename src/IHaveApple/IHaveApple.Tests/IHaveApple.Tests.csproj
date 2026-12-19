@@ -17,6 +17,7 @@
     <!-- 直接引入纯逻辑单元测试目标文件，避免 WinUI UI 线程依赖 -->
     <Compile Include="..\IHaveApple.App\Models\*.cs" Link="Models\%(Filename)%(Extension)" />
     <Compile Include="..\IHaveApple.App\Native\AspectRatioMath.cs" Link="Native\AspectRatioMath.cs" />
+    <Compile Include="..\IHaveApple.App\Native\AdaptiveLayoutMath.cs" Link="Native\AdaptiveLayoutMath.cs" />
     <Compile Include="..\IHaveApple.App\Services\SettingsStore.cs" Link="Services\SettingsStore.cs" />
     <Compile Include="..\IHaveApple.App\Services\DanmakuLayoutEngine.cs" Link="Services\DanmakuLayoutEngine.cs" />
   </ItemGroup>

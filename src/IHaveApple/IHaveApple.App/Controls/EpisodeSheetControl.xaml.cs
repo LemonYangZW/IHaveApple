@@ -8,7 +8,7 @@ namespace IHaveApple.Controls;
 public sealed partial class EpisodeSheetControl : UserControl
 {
     private const int PageSize = 30;
-    private const int Columns = 6;
+    private int _columns = 6;
 
     private int _totalEpisodes;
     private int _currentEpisode;
@@ -42,6 +42,18 @@ public sealed partial class EpisodeSheetControl : UserControl
     public void Close()
     {
         RootGrid.Visibility = Visibility.Collapsed;
+    }
+
+    public void UpdateLayoutMetrics(int columns, double maxHeight, double maxWidth)
+    {
+        var clampedCols = Math.Clamp(columns, 4, 10);
+        RootGrid.MaxWidth = maxWidth;
+        GridScroller.MaxHeight = Math.Max(84, maxHeight - 104);
+        if (clampedCols != _columns)
+        {
+            _columns = clampedCols;
+            if (IsOpen) RebuildGrid();
+        }
     }
 
     public void UpdateActiveEpisode(int currentEpisode, double progressFraction)
@@ -128,12 +140,12 @@ public sealed partial class EpisodeSheetControl : UserControl
 
         if (_totalEpisodes <= 0) return;
 
-        for (var c = 0; c < Columns; c++)
+        for (var c = 0; c < _columns; c++)
             EpisodeGridPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var start = _currentPage * PageSize;
         var count = Math.Min(PageSize, _totalEpisodes - start);
-        var rows = (count + Columns - 1) / Columns;
+        var rows = (count + _columns - 1) / _columns;
         for (var r = 0; r < rows; r++)
             EpisodeGridPanel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) });
 
@@ -204,8 +216,8 @@ public sealed partial class EpisodeSheetControl : UserControl
             var captured = epIdx;
             btn.Click += (_, _) => EpisodePicked?.Invoke(captured);
 
-            Grid.SetRow(btn, i / Columns);
-            Grid.SetColumn(btn, i % Columns);
+            Grid.SetRow(btn, i / _columns);
+            Grid.SetColumn(btn, i % _columns);
             EpisodeGridPanel.Children.Add(btn);
         }
     }

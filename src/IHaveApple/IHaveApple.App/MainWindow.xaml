@@ -177,8 +177,8 @@
                     </LinearGradientBrush>
                 </StackPanel.Background>
 
-                <!-- 40px 悬浮标题栏 -->
-                <Grid Height="40" Padding="8,0,6,0">
+                <!-- 自适应悬浮标题栏（40px / 极矮窗 32px） -->
+                <Grid x:Name="TitleBarGrid" Height="40" Padding="8,0,6,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
@@ -215,16 +215,37 @@
                           Grid.Column="1"
                           Background="Transparent" />
 
-                    <!-- 右侧功能 + 窗口按钮 -->
+                    <!-- 右侧功能 + 窄窗折叠菜单 + 窗口按钮 -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                        <Button Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE721;" ToolTipService.ToolTip="搜索" Click="OnOpenSearchClicked" />
-                        <Button Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE81C;" ToolTipService.ToolTip="观看历史" Click="OnOpenHistoryClicked" />
-                        <Button Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE734;" ToolTipService.ToolTip="收藏夹" Click="OnOpenFavoritesClicked" />
-                        <Button Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE713;" ToolTipService.ToolTip="设置" Click="OnOpenSettingsClicked" />
+                        <Button x:Name="SearchBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE721;" ToolTipService.ToolTip="搜索" Click="OnOpenSearchClicked" />
+                        <Button x:Name="HistoryBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE81C;" ToolTipService.ToolTip="观看历史" Click="OnOpenHistoryClicked" />
+                        <Button x:Name="FavoritesBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE734;" ToolTipService.ToolTip="收藏夹" Click="OnOpenFavoritesClicked" />
+                        <Button x:Name="SettingsBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE713;" ToolTipService.ToolTip="设置" Click="OnOpenSettingsClicked" />
                         <Button x:Name="PinBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE718;" ToolTipService.ToolTip="窗口置顶" Click="OnTogglePinClicked" />
                         <Button x:Name="FitHeightBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE922;" ToolTipService.ToolTip="适应屏幕高度" Click="OnFitHeightClicked" />
-                        <Button Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE921;" ToolTipService.ToolTip="最小化" Click="OnMinimizeClicked" />
-                        <Button Style="{StaticResource CinemaCloseButtonStyle}" Content="&#xE8BB;" ToolTipService.ToolTip="关闭" Click="OnCloseClicked" />
+                        <Button x:Name="TitleOverflowBtn"
+                                Visibility="Collapsed"
+                                Style="{StaticResource CinemaIconButtonStyle}"
+                                Content="&#xE712;"
+                                ToolTipService.ToolTip="更多功能">
+                            <Button.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuFlyoutItem Text="观看历史" Click="OnOpenHistoryClicked" />
+                                    <MenuFlyoutItem Text="收藏夹" Click="OnOpenFavoritesClicked" />
+                                    <MenuFlyoutItem Text="设置" Click="OnOpenSettingsClicked" />
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem Text="窗口置顶" Click="OnTogglePinClicked" />
+                                    <MenuFlyoutItem Text="适应屏幕高度" Click="OnFitHeightClicked" />
+                                    <MenuFlyoutItem Text="窗口适配视频比例" Click="OnToggleFitVideoClicked" />
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem Text="真人剧频道" Click="OnOverflowChannelLiveClicked" />
+                                    <MenuFlyoutItem Text="漫剧频道" Click="OnOverflowChannelComicClicked" />
+                                    <MenuFlyoutItem Text="推荐频道" Click="OnOverflowChannelRecClicked" />
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="MinimizeBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE921;" ToolTipService.ToolTip="最小化" Click="OnMinimizeClicked" />
+                        <Button x:Name="CloseBtn" Style="{StaticResource CinemaCloseButtonStyle}" Content="&#xE8BB;" ToolTipService.ToolTip="关闭" Click="OnCloseClicked" />
                     </StackPanel>
                 </Grid>
 
@@ -238,57 +259,57 @@
 
             <!-- 底部区域：选集面板 + 剧目信息条 + 56px 控件栏 -->
             <StackPanel Grid.Row="2">
-                <!-- 选集渐变面板 -->
-                <controls:EpisodeSheetControl x:Name="EpisodeSheet" />
+                <!-- 选集渐变面板（大屏居中限宽） -->
+                <controls:EpisodeSheetControl x:Name="EpisodeSheet" HorizontalAlignment="Stretch" />
 
                 <!-- 信息流模式底部剧名与「查看全集」通栏 -->
-                <StackPanel x:Name="DramaInfoBar"
-                            Spacing="6"
-                            Padding="16,18,16,8">
-                    <StackPanel.Background>
+                <Grid x:Name="DramaInfoBar" Padding="16,18,16,8">
+                    <Grid.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                             <GradientStop Color="#00141016" Offset="0.0" />
                             <GradientStop Color="#A6141016" Offset="0.65" />
                             <GradientStop Color="#CC141016" Offset="1.0" />
                         </LinearGradientBrush>
-                    </StackPanel.Background>
-                    <TextBlock x:Name="InfoDramaTitle"
-                               FontFamily="{StaticResource UiBoldFont}"
-                               FontSize="16"
-                               Foreground="{StaticResource SubtitleBrush}"
-                               MaxLines="2"
-                               TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="InfoDramaDesc"
-                               FontFamily="{StaticResource UiFont}"
-                               FontSize="12"
-                               Foreground="{StaticResource AsideBrush}"
-                               MaxLines="2"
-                               TextTrimming="CharacterEllipsis" />
-                    <Button HorizontalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            Background="{StaticResource Subtitle14Brush}"
-                            BorderThickness="0"
-                            CornerRadius="8"
-                            Padding="12,7"
-                            Click="OnEnterDramaModeClicked">
-                        <Grid>
-                            <TextBlock x:Name="InfoEpisodeMeta"
-                                       Text="进入查看全集"
-                                       FontFamily="{StaticResource UiMediumFont}"
-                                       FontSize="12"
-                                       Foreground="{StaticResource SubtitleBrush}"
-                                       VerticalAlignment="Center" />
-                            <TextBlock Text="&#xE76C;"
-                                       FontFamily="{StaticResource IconFont}"
-                                       FontSize="11"
-                                       Foreground="{StaticResource AsideBrush}"
-                                       HorizontalAlignment="Right"
-                                       VerticalAlignment="Center" />
-                        </Grid>
-                    </Button>
-                </StackPanel>
+                    </Grid.Background>
+                    <StackPanel MaxWidth="760" HorizontalAlignment="Stretch" Spacing="6">
+                        <TextBlock x:Name="InfoDramaTitle"
+                                   FontFamily="{StaticResource UiBoldFont}"
+                                   FontSize="16"
+                                   Foreground="{StaticResource SubtitleBrush}"
+                                   MaxLines="2"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="InfoDramaDesc"
+                                   FontFamily="{StaticResource UiFont}"
+                                   FontSize="12"
+                                   Foreground="{StaticResource AsideBrush}"
+                                   MaxLines="2"
+                                   TextTrimming="CharacterEllipsis" />
+                        <Button HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
+                                Background="{StaticResource Subtitle14Brush}"
+                                BorderThickness="0"
+                                CornerRadius="8"
+                                Padding="12,7"
+                                Click="OnEnterDramaModeClicked">
+                            <Grid>
+                                <TextBlock x:Name="InfoEpisodeMeta"
+                                           Text="进入查看全集"
+                                           FontFamily="{StaticResource UiMediumFont}"
+                                           FontSize="12"
+                                           Foreground="{StaticResource SubtitleBrush}"
+                                           VerticalAlignment="Center" />
+                                <TextBlock Text="&#xE76C;"
+                                           FontFamily="{StaticResource IconFont}"
+                                           FontSize="11"
+                                           Foreground="{StaticResource AsideBrush}"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </Button>
+                    </StackPanel>
+                </Grid>
 
-                <!-- 56px 播放控件栏 -->
+                <!-- 56px 播放控件栏（全屏/超宽屏居中限宽） -->
                 <Grid x:Name="ControlsBarGrid" Padding="10,2,10,8">
                     <Grid.Background>
                         <LinearGradientBrush x:Name="ControlsBarGradient" StartPoint="0,0" EndPoint="0,1">
@@ -296,10 +317,11 @@
                             <GradientStop Color="#F5141016" Offset="1.0" />
                         </LinearGradientBrush>
                     </Grid.Background>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="36" />
-                    </Grid.RowDefinitions>
+                    <Grid x:Name="ControlsBarInner" HorizontalAlignment="Stretch">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="36" />
+                        </Grid.RowDefinitions>
 
                     <!-- 进度条（松手精准 Seek） -->
                     <Slider x:Name="SeekSlider"
@@ -402,6 +424,7 @@
                                     ToolTipService.ToolTip="全屏沉浸 (F)"
                                     Click="OnToggleFullscreenClicked" />
                         </StackPanel>
+                    </Grid>
                     </Grid>
                 </Grid>
             </StackPanel>

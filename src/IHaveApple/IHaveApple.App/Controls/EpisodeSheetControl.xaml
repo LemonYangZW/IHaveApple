@@ -59,8 +59,9 @@
                 <StackPanel x:Name="PageTabsPanel" Orientation="Horizontal" Spacing="8" />
             </ScrollViewer>
 
-            <!-- 6 列数字方格（得意黑集号） -->
+            <!-- 自适应 4~10 列数字方格（得意黑集号） -->
             <ScrollViewer Grid.Row="2"
+                          x:Name="GridScroller"
                           MaxHeight="280"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollMode="Disabled">

@@ -12,6 +12,8 @@ namespace IHaveApple.Native;
 public sealed class WindowNativeServices : IDisposable
 {
     private const uint WmSizing = 0x0214;
+    private const uint WmDpiChanged = 0x02E0;
+    private const uint WmDisplayChange = 0x007E;
     private const uint WmHotkey = 0x0312;
     private const uint WmTrayIcon = 0x8001;
     private const uint WmLButtonUp = 0x0202;
@@ -59,6 +61,7 @@ public sealed class WindowNativeServices : IDisposable
     private bool _disposed;
 
     public event Action? BossKeyPressed;
+    public event Action? DisplayOrDpiChanged;
     public event Action? TrayShowRequested;
     public event Action? TrayPlayPauseRequested;
     public event Action? TrayNextRequested;
@@ -224,6 +227,12 @@ public sealed class WindowNativeServices : IDisposable
                 mmi.ptMinTrackSize.Y = (int)Math.Round(minH * dpiScale);
                 Marshal.StructureToPtr(mmi, lParam, false);
                 return IntPtr.Zero;
+
+            case WmDpiChanged:
+            case WmDisplayChange:
+                var ret = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+                DisplayOrDpiChanged?.Invoke();
+                return ret;
 
             case WmHotkey when wParam.ToInt32() == HotkeyIdBoss:
                 BossKeyPressed?.Invoke();

@@ -144,4 +144,46 @@ public sealed class CoreTests
             if (File.Exists(bakFile)) File.Delete(bakFile);
         }
     }
+
+    [Theory]
+    [InlineData(260, 462, true, 4, 1)]   // 极窄竖屏迷你窗：触发标题栏折叠菜单，选集 4 列
+    [InlineData(340, 191, true, 5, 1)]   // 极矮横屏迷你窗：隐藏简介与频道栏，不撞车
+    [InlineData(360, 640, true, 6, 1)]   // 150% 缩放 1080p 笔记本
+    [InlineData(540, 960, false, 9, 1)]  // 标准桌面竖屏
+    [InlineData(1920, 1080, false, 10, 3)] // 1080p 全屏：控件居中限宽，整版 3 列
+    [InlineData(3440, 1440, false, 10, 3)] // 21:9 带鱼屏全屏
+    public void AdaptiveLayoutMath_CoversAllSizesCleanly(
+        double w, double h, bool expectOverflow, int expectedEpCols, int expectedLibCols)
+    {
+        var m = AdaptiveLayoutMath.Compute(w, h, episodeSheetOpen: false);
+        Assert.Equal(expectOverflow, m.ShowTitleOverflowMenu);
+        Assert.Equal(expectedEpCols, m.EpisodeColumns);
+        Assert.Equal(expectedLibCols, m.LibraryColumns);
+
+        if (h < 250)
+        {
+            Assert.False(m.ShowChannelBar);
+            Assert.False(m.ShowDramaInfoBar);
+            Assert.True(m.TitleBarHeight <= 32);
+        }
+        if (w >= 1100)
+        {
+            Assert.True(m.ControlsMaxWidth <= 960);
+            Assert.True(m.EpisodeSheetMaxWidth <= 720);
+        }
+    }
+
+    [Fact]
+    public void AdaptiveLayoutMath_ClampsOffScreenWindowBackIntoWorkArea()
+    {
+        var work = new IntRect(0, 0, 1920, 1040);
+        // 模拟拔掉左侧副屏后窗口留在 x = -1200
+        var offscreen = new IntRect(-1200, 50, -660, 1010);
+        var clamped = AdaptiveLayoutMath.ClampToWorkArea(offscreen, work, 9.0 / 16.0, 1.5);
+
+        Assert.True(clamped.Left >= work.Left);
+        Assert.True(clamped.Right <= work.Right);
+        Assert.True(clamped.Top >= work.Top);
+        Assert.True(clamped.Bottom <= work.Bottom);
+    }
 }

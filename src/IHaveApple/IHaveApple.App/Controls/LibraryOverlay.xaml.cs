@@ -18,6 +18,8 @@ public sealed partial class LibraryOverlay : UserControl
     private SettingsStore? _settings;
     private LibraryTab _tab = LibraryTab.Search;
     private CancellationTokenSource? _searchCts;
+    private int _columns = 1;
+    private readonly List<UIElement> _currentCards = [];
 
     public bool IsOpen => RootGrid.Visibility == Visibility.Visible;
 
@@ -52,6 +54,52 @@ public sealed partial class LibraryOverlay : UserControl
         RootGrid.Visibility = Visibility.Collapsed;
     }
 
+    public void UpdateLayoutColumns(int columns)
+    {
+        var c = Math.Clamp(columns, 1, 3);
+        if (c == _columns) return;
+        _columns = c;
+        RelayoutCards();
+    }
+
+    private void ClearCards()
+    {
+        _currentCards.Clear();
+        ItemsGrid.Children.Clear();
+        ItemsGrid.RowDefinitions.Clear();
+        ItemsGrid.ColumnDefinitions.Clear();
+    }
+
+    private void SetCards(List<UIElement> cards)
+    {
+        _currentCards.Clear();
+        _currentCards.AddRange(cards);
+        RelayoutCards();
+    }
+
+    private void RelayoutCards()
+    {
+        ItemsGrid.Children.Clear();
+        ItemsGrid.RowDefinitions.Clear();
+        ItemsGrid.ColumnDefinitions.Clear();
+        if (_currentCards.Count == 0) return;
+
+        for (var c = 0; c < _columns; c++)
+            ItemsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var rows = (_currentCards.Count + _columns - 1) / _columns;
+        for (var r = 0; r < rows; r++)
+            ItemsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        for (var i = 0; i < _currentCards.Count; i++)
+        {
+            var card = _currentCards[i];
+            Grid.SetRow((FrameworkElement)card, i / _columns);
+            Grid.SetColumn((FrameworkElement)card, i % _columns);
+            ItemsGrid.Children.Add(card);
+        }
+    }
+
     private void RefreshTabView()
     {
         var activeBg = (Brush)Application.Current.Resources["CrabappleDeepBrush"];
@@ -62,7 +110,7 @@ public sealed partial class LibraryOverlay : UserControl
         TabFavoritesBtn.Background = _tab == LibraryTab.Favorites ? activeBg : idleBg;
 
         SearchHeader.Visibility = _tab == LibraryTab.Search ? Visibility.Visible : Visibility.Collapsed;
-        ItemsPanel.Children.Clear();
+        ClearCards();
         EmptyHintText.Visibility = Visibility.Collapsed;
 
         switch (_tab)
@@ -118,14 +166,14 @@ public sealed partial class LibraryOverlay : UserControl
         _settings.AddSearchTerm(q);
         BuildRecentChips();
 
-        ItemsPanel.Children.Clear();
+        ClearCards();
         ShowHint("正在搜索...");
 
         try
         {
             var resp = await _api.SearchAsync(q, ct: ct);
             if (ct.IsCancellationRequested) return;
-            ItemsPanel.Children.Clear();
+            ClearCards();
 
             if (resp.Items.Count == 0)
             {
@@ -134,11 +182,13 @@ public sealed partial class LibraryOverlay : UserControl
             }
 
             EmptyHintText.Visibility = Visibility.Collapsed;
+            var cards = new List<UIElement>(resp.Items.Count);
             foreach (var item in resp.Items)
             {
                 var subtitle = item.EpisodeCount > 0 ? $"共 {item.EpisodeCount} 集" : "";
-                ItemsPanel.Children.Add(BuildDramaCard(item, subtitle, resumeMode: false, onRemove: null));
+                cards.Add(BuildDramaCard(item, subtitle, resumeMode: false, onRemove: null));
             }
+            SetCards(cards);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -157,6 +207,7 @@ public sealed partial class LibraryOverlay : UserControl
             return;
         }
 
+        var cards = new List<UIElement>(list.Count);
         foreach (var (id, p) in list)
         {
             var drama = new DramaItem
@@ -168,8 +219,9 @@ public sealed partial class LibraryOverlay : UserControl
                 CoverUrl = p.CoverUrl
             };
             var sub = $"看到第 {p.EpisodeIndex + 1} 集" + (p.Total > 0 ? $" / 共 {p.Total} 集" : "") + " · 点开续播";
-            ItemsPanel.Children.Add(BuildDramaCard(drama, sub, resumeMode: true, onRemove: null));
+            cards.Add(BuildDramaCard(drama, sub, resumeMode: true, onRemove: null));
         }
+        SetCards(cards);
     }
 
     private void PopulateFavorites()
@@ -181,6 +233,7 @@ public sealed partial class LibraryOverlay : UserControl
             return;
         }
 
+        var cards = new List<UIElement>(_settings.State.Favorites.Count);
         foreach (var fav in _settings.State.Favorites.ToList())
         {
             var drama = new DramaItem
@@ -196,12 +249,13 @@ public sealed partial class LibraryOverlay : UserControl
                 ? $"看到第 {prog.EpisodeIndex + 1} 集 · 点开续播"
                 : (fav.Total > 0 ? $"共 {fav.Total} 集 · 点开播放" : "点开播放");
 
-            ItemsPanel.Children.Add(BuildDramaCard(drama, sub, resumeMode: true, onRemove: () =>
+            cards.Add(BuildDramaCard(drama, sub, resumeMode: true, onRemove: () =>
             {
                 _settings.ToggleFavorite(drama);
                 RefreshTabView();
             }));
         }
+        SetCards(cards);
     }
 
     private UIElement BuildDramaCard(DramaItem drama, string metaLine, bool resumeMode, Action? onRemove)

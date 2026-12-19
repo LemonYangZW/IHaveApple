@@ -1,0 +1,187 @@
+namespace IHaveApple.Native;
+
+public readonly record struct ResponsiveLayoutMetrics(
+    // 标题栏自适应
+    double TitleBarHeight,
+    double TitleButtonSize,
+    bool ShowTitleHistoryBtn,
+    bool ShowTitleFavoritesBtn,
+    bool ShowTitleSettingsBtn,
+    bool ShowTitlePinBtn,
+    bool ShowTitleFitHeightBtn,
+    bool ShowTitleOverflowMenu,
+    double DramaHeaderTitleMaxWidth,
+    bool CompactDramaHeaderEp,
+
+    // 高度自适应（解决 340x191 等极矮横屏窗顶底撞车）
+    bool ShowChannelBar,
+    bool ShowDramaInfoBar,
+    bool ShowDramaInfoDesc,
+    double TitleCardFontSize,
+    double TitleCardTopMargin,
+    double PausedBadgeSize,
+    double ToastBottomMargin,
+
+    // 底部控件栏自适应
+    bool ShowQualityBtn,
+    bool ShowFitVideoBtn,
+    bool ShowSpeedBtn,
+    bool ShowVolumeBtn,
+    bool ShowFavoriteBtn,
+    bool ShowDanmakuBtn,
+    bool CompactTimecode,
+    double ControlsMaxWidth,
+
+    // 选集面板与整版列表自适应
+    int EpisodeColumns,
+    double EpisodeSheetMaxHeight,
+    double EpisodeSheetMaxWidth,
+    int LibraryColumns
+);
+
+/// <summary>
+/// 全尺寸（260x462 迷你竖窗 / 340x191 极矮横窗 / 150% 笔记本 / 4K 桌面 / 21:9 超宽全屏）
+/// 统一响应式布局与窗口几何计算引擎（纯数学无 UI 依赖，可完整单元测试）。
+/// </summary>
+public static class AdaptiveLayoutMath
+{
+    public static ResponsiveLayoutMetrics Compute(double width, double height, bool episodeSheetOpen)
+    {
+        var w = Math.Max(220, width);
+        var h = Math.Max(160, height);
+
+        var shortWindow = h < 340;
+        var ultraShort = h < 250;
+
+        // 标题栏：保证在 260 DIP 极窄窗上仍留出充足拖拽区，绝不溢出
+        var titleH = ultraShort ? 32.0 : 40.0;
+        var titleBtnSz = w < 380 ? 28.0 : 32.0;
+        var showPin = w >= 420;
+        var showFit = w >= 390;
+        var showSettings = w >= 360;
+        var showFav = w >= 330;
+        var showHist = w >= 305;
+        var showOverflow = !(showPin && showFit && showSettings && showFav && showHist);
+        var headerTitleMaxW = Math.Clamp(w - (showOverflow ? 190 : 280), 56, 360);
+        var compactEp = w < 360;
+
+        // 高度分层：避免矮横屏窗上顶栏 + 底部信息栏盖满视频
+        var showChannelBar = h >= 250;
+        var showDramaInfo = h >= 330 && !episodeSheetOpen;
+        var showDramaDesc = h >= 420;
+        var titleCardFont = Math.Clamp(Math.Round(h * 0.068), 22, 56);
+        var titleCardTop = ultraShort ? 36.0 : Math.Clamp(Math.Round(h * 0.12), 48, 92);
+        var pausedSize = h < 300 ? 44.0 : (h > 900 ? 74.0 : 62.0);
+
+        // 选集面板：宽度自适应 4~10 列，高度严格不压顶栏
+        var sheetMaxW = Math.Min(w, 720.0);
+        var innerSheetW = Math.Max(200, sheetMaxW - 32);
+        var epCols = Math.Clamp((int)Math.Floor((innerSheetW + 8) / 56.0), 4, 10);
+        var sheetMaxH = Math.Clamp(Math.Round(h * 0.54), 110, 420);
+
+        var toastBottom = episodeSheetOpen
+            ? Math.Min(h - 60, sheetMaxH + 72)
+            : Math.Clamp(Math.Round(h * 0.15), 62, 128);
+
+        // 底部控件栏：确保 PlayPause / Next / Timecode / 选集 / 全屏 永不裁切
+        var showQuality = w >= 485;
+        var showFitVideo = w >= 450;
+        var showSpeed = w >= 410;
+        var showVolume = w >= 375;
+        var showFavorite = w >= 340;
+        var showDanmaku = w >= 305;
+        var compactTime = w < 440;
+        var controlsMaxW = w >= 1100 ? 960.0 : double.PositiveInfinity;
+
+        // 整版搜索/历史/收藏页：宽屏自动 2~3 列网格
+        var libCols = w >= 1060 ? 3 : (w >= 680 ? 2 : 1);
+
+        return new ResponsiveLayoutMetrics(
+            TitleBarHeight: titleH,
+            TitleButtonSize: titleBtnSz,
+            ShowTitleHistoryBtn: showHist,
+            ShowTitleFavoritesBtn: showFav,
+            ShowTitleSettingsBtn: showSettings,
+            ShowTitlePinBtn: showPin,
+            ShowTitleFitHeightBtn: showFit,
+            ShowTitleOverflowMenu: showOverflow,
+            DramaHeaderTitleMaxWidth: headerTitleMaxW,
+            CompactDramaHeaderEp: compactEp,
+            ShowChannelBar: showChannelBar,
+            ShowDramaInfoBar: showDramaInfo,
+            ShowDramaInfoDesc: showDramaDesc,
+            TitleCardFontSize: titleCardFont,
+            TitleCardTopMargin: titleCardTop,
+            PausedBadgeSize: pausedSize,
+            ToastBottomMargin: toastBottom,
+            ShowQualityBtn: showQuality,
+            ShowFitVideoBtn: showFitVideo,
+            ShowSpeedBtn: showSpeed,
+            ShowVolumeBtn: showVolume,
+            ShowFavoriteBtn: showFavorite,
+            ShowDanmakuBtn: showDanmaku,
+            CompactTimecode: compactTime,
+            ControlsMaxWidth: controlsMaxW,
+            EpisodeColumns: epCols,
+            EpisodeSheetMaxHeight: sheetMaxH,
+            EpisodeSheetMaxWidth: sheetMaxW,
+            LibraryColumns: libCols
+        );
+    }
+
+    /// <summary>
+    /// 按目标显示器工作区与 DPI 计算最舒适的初始居中窗口矩形（物理像素）。
+    /// </summary>
+    public static IntRect ComputeInitialWindowRect(IntRect workArea, double dpiScale, double aspect)
+    {
+        if (aspect <= 0.05) aspect = 9.0 / 16.0;
+        var scale = Math.Max(0.75, dpiScale);
+        var (minLogW, minLogH) = AspectRatioMath.ComputeMinLogicalSize(aspect);
+        var minPxW = (int)Math.Round(minLogW * scale);
+        var minPxH = (int)Math.Round(minLogH * scale);
+
+        // 在 1366x768 / 150% 笔记本上取 88% 高度，在 4K 大屏上上限 1040 DIP 避免过小或过大
+        var maxComfortableH = (int)Math.Round(1040 * scale);
+        var targetH = Math.Min(maxComfortableH, (int)Math.Round(workArea.Height * 0.88));
+        targetH = Math.Clamp(targetH, minPxH, workArea.Height);
+        var targetW = (int)Math.Round(targetH * aspect);
+
+        if (targetW > workArea.Width)
+        {
+            targetW = workArea.Width;
+            targetH = (int)Math.Round(targetW / aspect);
+        }
+        if (targetW < minPxW && minPxW <= workArea.Width)
+        {
+            targetW = minPxW;
+            targetH = Math.Min(workArea.Height, (int)Math.Round(targetW / aspect));
+        }
+
+        var x = workArea.Left + (workArea.Width - targetW) / 2;
+        var y = workArea.Top + (workArea.Height - targetH) / 2;
+        return new IntRect(x, y, x + targetW, y + targetH);
+    }
+
+    /// <summary>
+    /// 把可能漂出屏幕外（拔掉副屏 / 切换分辨率 / 远程桌面断开）的窗口安全钳位回目标显示器工作区。
+    /// </summary>
+    public static IntRect ClampToWorkArea(IntRect current, IntRect workArea, double aspect, double dpiScale)
+    {
+        if (aspect <= 0.05) aspect = 9.0 / 16.0;
+        var scale = Math.Max(0.75, dpiScale);
+        var (_, minLogH) = AspectRatioMath.ComputeMinLogicalSize(aspect);
+        var minPxH = (int)Math.Round(minLogH * scale);
+
+        var h = Math.Clamp(current.Height, Math.Min(minPxH, workArea.Height), workArea.Height);
+        var w = (int)Math.Round(h * aspect);
+        if (w > workArea.Width)
+        {
+            w = workArea.Width;
+            h = (int)Math.Round(w / aspect);
+        }
+
+        var x = Math.Clamp(current.Left, workArea.Left, Math.Max(workArea.Left, workArea.Right - w));
+        var y = Math.Clamp(current.Top, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - h));
+        return new IntRect(x, y, x + w, y + h);
+    }
+}

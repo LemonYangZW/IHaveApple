@@ -127,14 +127,11 @@ public sealed partial class MainWindow : Window
         _native = new WindowNativeServices(_hwnd);
         _native.SetAspect(DesignAspect);
 
-        // 初始尺寸：工作区高度 90%（上限 960），按 9:16 居中
+        // 初始尺寸：按当前显示器工作区与真实 DPI 自动居中计算（适配 1366x768 笔记本到 4K 大屏）
         var work = _native.GetCurrentMonitorWorkArea();
         var scale = _native.GetDpiScale();
-        var h = (int)Math.Round(Math.Min(960 * scale, work.Height * 0.90));
-        var w = (int)Math.Round(h * DesignAspect);
-        var x = work.Left + (work.Width - w) / 2;
-        var y = work.Top + (work.Height - h) / 2;
-        _appWindow.MoveAndResize(new RectInt32(x, y, w, h));
+        var initRect = AdaptiveLayoutMath.ComputeInitialWindowRect(work, scale, DesignAspect);
+        _appWindow.MoveAndResize(new RectInt32(initRect.Left, initRect.Top, initRect.Width, initRect.Height));
 
         _appWindow.Closing += OnAppWindowClosing;
         _appWindow.Changed += OnAppWindowChanged;
@@ -200,8 +197,9 @@ public sealed partial class MainWindow : Window
             }
         };
 
-        // Win32 老板键 & 托盘事件
+        // Win32 老板键、跨屏 DPI/分辨率变化 & 托盘事件
         _native.BossKeyPressed += () => DispatcherQueue.TryEnqueue(ToggleBossHide);
+        _native.DisplayOrDpiChanged += () => DispatcherQueue.TryEnqueue(OnDisplayOrDpiChanged);
         _native.TrayShowRequested += () => DispatcherQueue.TryEnqueue(ToggleShowFromTray);
         _native.TrayPlayPauseRequested += () => DispatcherQueue.TryEnqueue(TogglePlayPause);
         _native.TrayNextRequested += () => DispatcherQueue.TryEnqueue(() => StepEpisodeOrDrama(1));
@@ -266,7 +264,7 @@ public sealed partial class MainWindow : Window
         // 监听 Windows 网络状态变化：断网提示但不打断本地缓存播放，恢复瞬间自动续播并续预载
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
 
-        RootHost.SizeChanged += (_, e) => UpdateResponsiveControls(e.NewSize.Width);
+        RootHost.SizeChanged += (_, e) => ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
         Closed += OnWindowClosed;
     }
 
@@ -1136,16 +1134,15 @@ public sealed partial class MainWindow : Window
         Title = hasDrama ? $"{_currentDrama!.Title} - IHaveApple" : "IHaveApple";
 
         DramaHeaderPanel.Visibility = _dramaMode && hasDrama ? Visibility.Visible : Visibility.Collapsed;
-        ChannelBarPanel.Visibility = !_dramaMode ? Visibility.Visible : Visibility.Collapsed;
-        DramaInfoBar.Visibility = !_dramaMode && hasDrama && !EpisodeSheet.IsOpen ? Visibility.Visible : Visibility.Collapsed;
 
         if (hasDrama)
         {
             DramaHeaderTitle.Text = _currentDrama!.Title;
-            DramaHeaderEp.Text = $"第 {_currentEpIndex + 1} / {Math.Max(1, _currentDrama.EpisodeCount)} 集";
+            DramaHeaderEp.Text = _lastMetrics.CompactDramaHeaderEp
+                ? $"{_currentEpIndex + 1}/{Math.Max(1, _currentDrama.EpisodeCount)}"
+                : $"第 {_currentEpIndex + 1} / {Math.Max(1, _currentDrama.EpisodeCount)} 集";
             InfoDramaTitle.Text = _currentDrama.Title;
             InfoDramaDesc.Text = _currentDrama.Description;
-            InfoDramaDesc.Visibility = string.IsNullOrWhiteSpace(_currentDrama.Description) ? Visibility.Collapsed : Visibility.Visible;
             InfoEpisodeMeta.Text = _currentDrama.EpisodeCount > 0
                 ? $"查看全集 · 当前第 {_currentEpIndex + 1} 集 / 共 {_currentDrama.EpisodeCount} 集"
                 : $"查看全集 · 第 {_currentEpIndex + 1} 集";
@@ -1156,22 +1153,89 @@ public sealed partial class MainWindow : Window
                 ? (Brush)Application.Current.Resources["CrabappleBrush"]
                 : (Brush)Application.Current.Resources["SubtitleBrush"];
         }
+
+        ApplyResponsiveLayout(RootHost.ActualWidth, RootHost.ActualHeight);
+    }
+
+    private ResponsiveLayoutMetrics _lastMetrics = AdaptiveLayoutMath.Compute(540, 960, false);
+
+    private void ApplyResponsiveLayout(double width, double height)
+    {
+        if (width <= 0 || height <= 0) return;
+
+        var m = AdaptiveLayoutMath.Compute(width, height, EpisodeSheet.IsOpen);
+        _lastMetrics = m;
+
+        // 1) 标题栏：极窄窗自动将次要按钮折叠入 ⋯ 菜单，保证拖拽区与关闭按钮永不溢出
+        TitleBarGrid.Height = m.TitleBarHeight;
+        foreach (var btn in new[] { SearchBtn, HistoryBtn, FavoritesBtn, SettingsBtn, PinBtn, FitHeightBtn, TitleOverflowBtn, MinimizeBtn, CloseBtn })
+        {
+            btn.Width = m.TitleButtonSize;
+            btn.Height = m.TitleButtonSize;
+        }
+        HistoryBtn.Visibility = m.ShowTitleHistoryBtn ? Visibility.Visible : Visibility.Collapsed;
+        FavoritesBtn.Visibility = m.ShowTitleFavoritesBtn ? Visibility.Visible : Visibility.Collapsed;
+        SettingsBtn.Visibility = m.ShowTitleSettingsBtn ? Visibility.Visible : Visibility.Collapsed;
+        PinBtn.Visibility = m.ShowTitlePinBtn ? Visibility.Visible : Visibility.Collapsed;
+        FitHeightBtn.Visibility = m.ShowTitleFitHeightBtn ? Visibility.Visible : Visibility.Collapsed;
+        TitleOverflowBtn.Visibility = m.ShowTitleOverflowMenu ? Visibility.Visible : Visibility.Collapsed;
+        DramaHeaderTitle.MaxWidth = m.DramaHeaderTitleMaxWidth;
+
+        // 2) 高度分层：矮横屏窗（如 340x191）自动隐藏频道栏与底部简介，避免顶底撞车盖住画面
+        ChannelBarPanel.Visibility = !_dramaMode && m.ShowChannelBar ? Visibility.Visible : Visibility.Collapsed;
+        var hasDrama = _currentDrama is not null;
+        DramaInfoBar.Visibility = !_dramaMode && hasDrama && m.ShowDramaInfoBar ? Visibility.Visible : Visibility.Collapsed;
+        InfoDramaDesc.Visibility = m.ShowDramaInfoDesc && !string.IsNullOrWhiteSpace(_currentDrama?.Description)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        // 3) 字幕卡、暂停徽标、Toast 比例缩放
+        TitleCardText.FontSize = m.TitleCardFontSize;
+        TitleCardContainer.Margin = new Thickness(Math.Clamp(width * 0.04, 12, 24), m.TitleCardTopMargin, 0, 0);
+        PausedCenterBadge.Width = m.PausedBadgeSize;
+        PausedCenterBadge.Height = m.PausedBadgeSize;
+        PausedCenterBadge.CornerRadius = new CornerRadius(m.PausedBadgeSize / 2.0);
+        ToastBanner.Margin = new Thickness(0, 0, 0, m.ToastBottomMargin);
+
+        // 4) 底部控件栏自适应折叠 + 全屏/超宽屏居中限宽
+        QualityBtn.Visibility = m.ShowQualityBtn ? Visibility.Visible : Visibility.Collapsed;
+        FitVideoBtn.Visibility = m.ShowFitVideoBtn ? Visibility.Visible : Visibility.Collapsed;
+        SpeedBtn.Visibility = m.ShowSpeedBtn ? Visibility.Visible : Visibility.Collapsed;
+        VolumeBtn.Visibility = m.ShowVolumeBtn ? Visibility.Visible : Visibility.Collapsed;
+        FavoriteBtn.Visibility = m.ShowFavoriteBtn ? Visibility.Visible : Visibility.Collapsed;
+        DanmakuBtn.Visibility = m.ShowDanmakuBtn ? Visibility.Visible : Visibility.Collapsed;
+        ControlsBarInner.MaxWidth = m.ControlsMaxWidth;
+        _compactTimecode = m.CompactTimecode;
+        UpdateTimecode(_player.Position, SeekSlider.Maximum);
+
+        // 5) 选集面板动态 4~10 列 & 整版列表 1~3 列
+        EpisodeSheet.UpdateLayoutMetrics(m.EpisodeColumns, m.EpisodeSheetMaxHeight, m.EpisodeSheetMaxWidth);
+        LibraryOverlay.UpdateLayoutColumns(m.LibraryColumns);
+    }
+
+    private void OnDisplayOrDpiChanged()
+    {
+        if (!_immersive)
+        {
+            var pos = _appWindow.Position;
+            var sz = _appWindow.Size;
+            var cur = new IntRect(pos.X, pos.Y, pos.X + sz.Width, pos.Y + sz.Height);
+            var work = _native.GetCurrentMonitorWorkArea();
+            var aspect = _settings.Prefs.FitWindow ? _appliedVideoAspect : DesignAspect;
+            var clamped = AdaptiveLayoutMath.ClampToWorkArea(cur, work, aspect, _native.GetDpiScale());
+            if (clamped != cur)
+            {
+                _appWindow.MoveAndResize(new RectInt32(clamped.Left, clamped.Top, clamped.Width, clamped.Height));
+            }
+        }
+        _player.UpdateCompositionSize(
+            VideoSwapChainPanel.ActualWidth,
+            VideoSwapChainPanel.ActualHeight,
+            VideoSwapChainPanel.CompositionScaleX,
+            VideoSwapChainPanel.CompositionScaleY);
     }
 
     private bool _compactTimecode;
-
-    private void UpdateResponsiveControls(double width)
-    {
-        // 按 125%–200% 笔记本逻辑宽度（常见 340–460 DIP）逐档优雅收起次要按钮，确保最右侧「全屏」永不裁切
-        QualityBtn.Visibility = width < 480 ? Visibility.Collapsed : Visibility.Visible;
-        FitVideoBtn.Visibility = width < 450 ? Visibility.Collapsed : Visibility.Visible;
-        SpeedBtn.Visibility = width < 415 ? Visibility.Collapsed : Visibility.Visible;
-        VolumeBtn.Visibility = width < 380 ? Visibility.Collapsed : Visibility.Visible;
-        FavoriteBtn.Visibility = width < 345 ? Visibility.Collapsed : Visibility.Visible;
-        DanmakuBtn.Visibility = width < 315 ? Visibility.Collapsed : Visibility.Visible;
-        _compactTimecode = width < 435;
-        UpdateTimecode(_player.Position, SeekSlider.Maximum);
-    }
 
     private void UpdateTimecode(double pos, double dur)
     {
@@ -1230,7 +1294,7 @@ public sealed partial class MainWindow : Window
     private void ShowToast(string message)
     {
         ToastText.Text = message;
-        ToastBanner.Margin = new Thickness(0, 0, 0, EpisodeSheet.IsOpen ? 360 : 120);
+        ToastBanner.Margin = new Thickness(0, 0, 0, _lastMetrics.ToastBottomMargin);
         ToastBanner.Opacity = 1;
         _toastTimer.Stop();
         _toastTimer.Start();
@@ -1622,4 +1686,7 @@ public sealed partial class MainWindow : Window
         if (_appWindow.Presenter is OverlappedPresenter p) p.Minimize();
     }
     private void OnCloseClicked(object sender, RoutedEventArgs e) => Close();
+    private void OnOverflowChannelLiveClicked(object sender, RoutedEventArgs e) => _ = LoadChannelAsync("真人剧", autoplayRecommended: true);
+    private void OnOverflowChannelComicClicked(object sender, RoutedEventArgs e) => _ = LoadChannelAsync("漫剧", autoplayRecommended: true);
+    private void OnOverflowChannelRecClicked(object sender, RoutedEventArgs e) => _ = LoadChannelAsync("推荐", autoplayRecommended: true);
 }
