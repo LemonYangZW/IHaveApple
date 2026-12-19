@@ -2,6 +2,14 @@
 
 本项目的版本变更都记录在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.2.3] - 2026-12-19
+
+### 修复
+
+- **进度条点击/拖动跳转闪回**：
+  - 改为通过 `AddHandler(..., handledEventsToo: true)` 捕获 WinUI 3 `Slider` 内部已处理的 `PointerPressed` / `PointerReleased` / `PointerCaptureLost` 事件，并兼容直接点击轨道与焦点微调，彻底解决点击或拖拽进度条后未触发 Seek 就弹回原位的问题。
+  - 引入 **Seek 目标锁定窗口**：在 `mpv` 异步完成目标关键帧定位前锁定滑块与时间码并忽略旧 `time-pos` 回写，同时隔离切集时程序化更新 `Maximum`/`Value` 的重入，保证点击、拖拽、键盘 `←`/`→` 跳转全部指哪跳哪、零闪回。
+
 ## [v0.2.2] - 2026-12-19
 
 ### 优化（全尺寸深度自适应）

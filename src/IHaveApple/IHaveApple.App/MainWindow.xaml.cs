@@ -61,6 +61,9 @@ public sealed partial class MainWindow : Window
     private bool _muted;
     private bool _heldAtEnd;
     private bool _seeking;
+    private bool _updatingSliderFromPlayer;
+    private double? _pendingSeekTarget;
+    private long _seekLockDeadlineMs;
     private int _prefetchCheckedEp = -1;
     private CancellationTokenSource? _playCts;
     private long _playSeq;
@@ -264,6 +267,11 @@ public sealed partial class MainWindow : Window
         // 监听 Windows 网络状态变化：断网提示但不打断本地缓存播放，恢复瞬间自动续播并续预载
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
 
+        // Slider 内部会标记 PointerPressed/Released 为 Handled，必须用 handledEventsToo=true 才能稳定捕获点击与拖动
+        SeekSlider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnSeekPointerPressed), handledEventsToo: true);
+        SeekSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnSeekPointerReleased), handledEventsToo: true);
+        SeekSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(OnSeekPointerReleased), handledEventsToo: true);
+
         RootHost.SizeChanged += (_, e) => ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
         Closed += OnWindowClosed;
     }
@@ -410,6 +418,8 @@ public sealed partial class MainWindow : Window
         var ct = _playCts.Token;
 
         _stallWatchdog.Stop();
+        _pendingSeekTarget = startPosition > 0.25 ? startPosition : null;
+        _seekLockDeadlineMs = startPosition > 0.25 ? Environment.TickCount64 + 3000 : 0;
         // 已在本地缓存的剧集零加载提示秒开；未缓存的延迟 250ms 再出轻提示
         if (!_api.IsEpisodeCachedLocally(_currentDrama.Id, epIndex))
             ShowLoadingDelayed($"正在解析第 {epIndex + 1} 集...");
@@ -434,7 +444,16 @@ public sealed partial class MainWindow : Window
 
             if (play.DurationSeconds > 0)
             {
-                SeekSlider.Maximum = play.DurationSeconds;
+                _updatingSliderFromPlayer = true;
+                try
+                {
+                    SeekSlider.Maximum = play.DurationSeconds;
+                    SeekSlider.Value = Math.Clamp(startPosition, 0, play.DurationSeconds);
+                }
+                finally
+                {
+                    _updatingSliderFromPlayer = false;
+                }
                 UpdateTimecode(startPosition, play.DurationSeconds);
             }
 
@@ -560,13 +579,35 @@ public sealed partial class MainWindow : Window
 
     private void OnPositionChanged(double pos)
     {
+        // Seek 目标锁定窗口：在 mpv 完成目标关键帧跳转前忽略残留的旧 time-pos，彻底杜绝闪回
+        if (_pendingSeekTarget.HasValue)
+        {
+            var target = _pendingSeekTarget.Value;
+            if (Math.Abs(pos - target) <= 1.5 || Environment.TickCount64 >= _seekLockDeadlineMs)
+            {
+                _pendingSeekTarget = null;
+            }
+            else
+            {
+                return;
+            }
+        }
+
         if (!_seeking)
         {
             var max = Math.Max(SeekSlider.Maximum, pos);
-            if (SeekSlider.Maximum < max) SeekSlider.Maximum = max;
-            SeekSlider.Value = pos;
+            _updatingSliderFromPlayer = true;
+            try
+            {
+                if (SeekSlider.Maximum < max) SeekSlider.Maximum = max;
+                SeekSlider.Value = pos;
+            }
+            finally
+            {
+                _updatingSliderFromPlayer = false;
+            }
+            UpdateTimecode(pos, SeekSlider.Maximum);
         }
-        UpdateTimecode(pos, SeekSlider.Maximum);
         DanmakuLayer.SyncPosition(pos);
         if (SeekSlider.Maximum > 0)
             EpisodeSheet.UpdateLiveProgress(pos / SeekSlider.Maximum);
@@ -587,8 +628,16 @@ public sealed partial class MainWindow : Window
     {
         if (dur > 0)
         {
-            SeekSlider.Maximum = dur;
-            UpdateTimecode(_player.Position, dur);
+            _updatingSliderFromPlayer = true;
+            try
+            {
+                SeekSlider.Maximum = dur;
+            }
+            finally
+            {
+                _updatingSliderFromPlayer = false;
+            }
+            UpdateTimecode(_seeking ? SeekSlider.Value : (_pendingSeekTarget ?? _player.Position), dur);
         }
     }
 
@@ -1562,6 +1611,22 @@ public sealed partial class MainWindow : Window
     private async Task SeekSmartAsync(double targetSeconds)
     {
         var clamped = Math.Clamp(targetSeconds, 0, Math.Max(0, SeekSlider.Maximum));
+
+        // 立刻锁定滑块与时间码在目标位置，防止 mpv 异步 seek 完成前的旧 time-pos 造成闪回
+        _pendingSeekTarget = clamped;
+        _seekLockDeadlineMs = Environment.TickCount64 + 1400;
+        _updatingSliderFromPlayer = true;
+        try
+        {
+            SeekSlider.Value = clamped;
+        }
+        finally
+        {
+            _updatingSliderFromPlayer = false;
+        }
+        UpdateTimecode(clamped, SeekSlider.Maximum);
+        DanmakuLayer.SyncPosition(clamped);
+
         if (_currentStreamCached || string.IsNullOrEmpty(_currentEpisodeId))
         {
             _player.Seek(clamped);
@@ -1570,6 +1635,7 @@ public sealed partial class MainWindow : Window
 
         // 未落盘实时流：等待本地缓存就绪后精准定位
         ShowToast("正在就绪本地缓存以跳转进度...");
+        _seekLockDeadlineMs = Environment.TickCount64 + 16000;
         var ready = await _api.WaitForCachedAsync(_currentEpisodeId, _settings.Prefs.DefinitionParam, 15);
         if (ready && _currentDrama is not null)
         {
@@ -1578,23 +1644,39 @@ public sealed partial class MainWindow : Window
         }
         else
         {
+            _seekLockDeadlineMs = Environment.TickCount64 + 1400;
             _player.Seek(clamped);
         }
     }
 
-    private void OnSeekPointerPressed(object sender, PointerRoutedEventArgs e) => _seeking = true;
+    private void OnSeekPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _seeking = true;
+        _pendingSeekTarget = null;
+        WakeChrome();
+    }
 
     private void OnSeekPointerReleased(object sender, PointerRoutedEventArgs e)
     {
         if (!_seeking) return;
         _seeking = false;
-        _ = SeekSmartAsync(SeekSlider.Value);
+        var target = SeekSlider.Value;
+        _ = SeekSmartAsync(target);
     }
 
     private void OnSeekValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
+        if (_updatingSliderFromPlayer) return;
         if (_seeking)
+        {
             UpdateTimecode(e.NewValue, SeekSlider.Maximum);
+            return;
+        }
+        // 非拖动状态下的用户改动（例如点击进度条轨道或焦点键盘方向键微调）
+        if (Math.Abs(e.NewValue - _player.Position) >= 0.35)
+        {
+            _ = SeekSmartAsync(e.NewValue);
+        }
     }
 
     private void OnPlayPauseClicked(object sender, RoutedEventArgs e) => TogglePlayPause();

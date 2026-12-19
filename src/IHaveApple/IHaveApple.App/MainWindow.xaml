@@ -323,7 +323,7 @@
                             <RowDefinition Height="36" />
                         </Grid.RowDefinitions>
 
-                    <!-- 进度条（松手精准 Seek） -->
+                    <!-- 进度条（松手精准 Seek，handledEventsToo 在 code-behind 注册） -->
                     <Slider x:Name="SeekSlider"
                             Grid.Row="0"
                             Style="{StaticResource CinemaSliderStyle}"
@@ -331,8 +331,6 @@
                             Maximum="100"
                             Value="0"
                             StepFrequency="0.1"
-                            PointerCaptureLost="OnSeekPointerReleased"
-                            PointerPressed="OnSeekPointerPressed"
                             ValueChanged="OnSeekValueChanged" />
 
                     <!-- 按钮行 -->
