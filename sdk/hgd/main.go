@@ -85,14 +85,17 @@ type feedItem struct {
 }
 
 type episodeItem struct {
-	ID       string  `json:"id"`
-	SeriesID string  `json:"series_id"`
-	Number   int     `json:"number"`
-	Title    string  `json:"title,omitempty"`
-	Duration float64 `json:"duration_seconds,omitempty"`
-	Playable bool    `json:"playable"`
-	Vertical bool    `json:"vertical,omitempty"`
-	CoverURL string  `json:"cover_url,omitempty"`
+	ID           string  `json:"id"`
+	SeriesID     string  `json:"series_id"`
+	Number       int     `json:"number"`
+	Title        string  `json:"title,omitempty"`
+	Duration     float64 `json:"duration_seconds,omitempty"`
+	Playable     bool    `json:"playable"`
+	Vertical     bool    `json:"vertical,omitempty"`
+	IsNew        bool    `json:"is_new,omitempty"`
+	DiggCount    int64   `json:"digg_count,omitempty"`
+	CommentCount int64   `json:"comment_count,omitempty"`
+	CoverURL     string  `json:"cover_url,omitempty"`
 }
 
 type qualityItem struct {
@@ -339,9 +342,27 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 
+	var filters []string
+	for _, rawF := range splitList(r.URL.Query().Get("filter")) {
+		switch strings.ToLower(rawF) {
+		case "short_play", "live", "真人剧", sdk.SearchFilterShortPlay:
+			filters = append(filters, sdk.SearchFilterShortPlay)
+		case "comic", "dynamic_comic", "漫剧", sdk.SearchFilterComic:
+			filters = append(filters, sdk.SearchFilterComic)
+		case "ai", "ai_comic", "ai剧", sdk.SearchFilterAIComic:
+			filters = append(filters, sdk.SearchFilterAIComic)
+		case "film", "影视剧", sdk.SearchFilterFilm:
+			filters = append(filters, sdk.SearchFilterFilm)
+		case "unwatched", "未看过", sdk.SearchFilterUnwatched:
+			filters = append(filters, sdk.SearchFilterUnwatched)
+		}
+	}
+
 	page, err := a.cl.Search(ctx, q, sdk.SearchOptions{
 		Cursor:   r.URL.Query().Get("cursor"),
 		PageSize: atoi(r.URL.Query().Get("page_size"), 20),
+		Tab:      r.URL.Query().Get("tab"),
+		Filters:  filters,
 	})
 	if err != nil {
 		writeErr(w, 502, "search failed", err)
@@ -609,7 +630,9 @@ func (a *app) handleEpisodes(w http.ResponseWriter, r *http.Request) {
 		items = append(items, episodeItem{
 			ID: e.ID, SeriesID: e.SeriesID, Number: e.Number, Title: e.Title,
 			Duration: e.Duration.Seconds(), Playable: e.Playable,
-			Vertical: e.Vertical, CoverURL: e.CoverURL,
+			Vertical: e.Vertical, IsNew: e.IsNew,
+			DiggCount: e.DiggCount, CommentCount: e.CommentCount,
+			CoverURL: e.CoverURL,
 		})
 	}
 	writeJSON(w, 200, map[string]any{

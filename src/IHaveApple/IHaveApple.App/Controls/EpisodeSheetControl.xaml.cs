@@ -16,6 +16,8 @@ public sealed partial class EpisodeSheetControl : UserControl
     private double _progressFraction;
     private Border? _activeProgressBar;
     private HashSet<int> _cachedIndices = [];
+    private HashSet<int> _hotIndices = [];
+    private HashSet<int> _newIndices = [];
 
     public bool IsOpen => RootGrid.Visibility == Visibility.Visible;
 
@@ -28,13 +30,21 @@ public sealed partial class EpisodeSheetControl : UserControl
         InitializeComponent();
     }
 
-    public void Open(int totalEpisodes, int currentEpisode, double progressFraction, HashSet<int>? cachedIndices = null)
+    public void Open(
+        int totalEpisodes,
+        int currentEpisode,
+        double progressFraction,
+        HashSet<int>? cachedIndices = null,
+        HashSet<int>? hotIndices = null,
+        HashSet<int>? newIndices = null)
     {
         _totalEpisodes = Math.Max(0, totalEpisodes);
         _currentEpisode = Math.Clamp(currentEpisode, 0, Math.Max(0, _totalEpisodes - 1));
         _progressFraction = Math.Clamp(progressFraction, 0, 1);
         _currentPage = _currentEpisode / PageSize;
         _cachedIndices = cachedIndices ?? [];
+        _hotIndices = hotIndices ?? [];
+        _newIndices = newIndices ?? [];
 
         TotalText.Text = _totalEpisodes > 0 ? $"共 {_totalEpisodes} 集" : "";
         RootGrid.Visibility = Visibility.Visible;
@@ -193,6 +203,30 @@ public sealed partial class EpisodeSheetControl : UserControl
                 VerticalAlignment = VerticalAlignment.Center
             };
             cellGrid.Children.Add(numText);
+
+            // 高能集（点赞前 10%）或新更集微型角标
+            if (!isCurrent && (_newIndices.Contains(epIdx) || _hotIndices.Contains(epIdx)))
+            {
+                var isNew = _newIndices.Contains(epIdx);
+                var badgeColor = isNew
+                    ? Windows.UI.Color.FromArgb(0xFF, 0x3D, 0xC9, 0x8A)
+                    : Windows.UI.Color.FromArgb(0xFF, 0xF0, 0xA8, 0x3E);
+                cellGrid.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x30, badgeColor.R, badgeColor.G, badgeColor.B)),
+                    CornerRadius = new CornerRadius(3),
+                    Padding = new Thickness(3, 0, 3, 0),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(3, 3, 0, 0),
+                    Child = new TextBlock
+                    {
+                        Text = isNew ? "新" : "热",
+                        FontSize = 9,
+                        Foreground = new SolidColorBrush(badgeColor)
+                    }
+                });
+            }
 
             // 本地已缓存小圆点（离线/弱网下可一眼辨别 0ms 秒开分集）
             if (_cachedIndices.Contains(epIdx) && !isCurrent)

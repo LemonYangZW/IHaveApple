@@ -40,10 +40,13 @@ public sealed partial class DanmakuOverlay : UserControl
         Unloaded += (_, _) => UnhookRendering();
     }
 
+    private Brush _normalBrush = new SolidColorBrush(Colors.White);
+    private readonly Brush _hotBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xF8, 0xD6, 0x8B));
+
     private void InitPool()
     {
         var font = Application.Current.Resources["UiMediumFont"] as FontFamily;
-        var brush = Application.Current.Resources["SubtitleBrush"] as Brush ?? new SolidColorBrush(Colors.White);
+        _normalBrush = Application.Current.Resources["SubtitleBrush"] as Brush ?? new SolidColorBrush(Colors.White);
         var shadowBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(185, 0, 0, 0));
 
         for (var i = 0; i < DanmakuLayoutEngine.MaxOnScreen; i++)
@@ -61,7 +64,7 @@ public sealed partial class DanmakuOverlay : UserControl
             {
                 FontFamily = font,
                 FontSize = 14,
-                Foreground = brush,
+                Foreground = _normalBrush,
                 Opacity = _opacity,
                 Visibility = Visibility.Collapsed,
                 IsHitTestVisible = false
@@ -207,6 +210,9 @@ public sealed partial class DanmakuOverlay : UserControl
                 slot.Shadow.Text = item.Text;
                 slot.Main.Text = item.Text;
             }
+            var targetBrush = item.IsHot ? _hotBrush : _normalBrush;
+            if (!ReferenceEquals(slot.Main.Foreground, targetBrush))
+                slot.Main.Foreground = targetBrush;
             Canvas.SetLeft(slot.Shadow, item.X + 1.2);
             Canvas.SetTop(slot.Shadow, item.Y + 1.2);
             Canvas.SetLeft(slot.Main, item.X);

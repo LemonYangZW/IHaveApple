@@ -3,7 +3,7 @@ using IHaveApple.Models;
 
 namespace IHaveApple.Services;
 
-public readonly record struct ActiveDanmaku(string Text, double X, double Y, int Lane);
+public readonly record struct ActiveDanmaku(string Text, double X, double Y, int Lane, bool IsHot = false);
 
 /// <summary>
 /// 全尺寸自适应弹幕防碰撞精选分道引擎（无 UI 依赖，可单元测试）：
@@ -102,12 +102,14 @@ public sealed partial class DanmakuLayoutEngine
                 continue;
 
             lastSeenByText[text] = raw.OffsetMs;
+            var display = raw.PlusOnes >= 2 ? $"{text} ×{raw.PlusOnes + 1}" : text;
             deduped.Add(new DanmakuItem
             {
                 Id = raw.Id,
-                Text = text,
+                Text = display,
                 OffsetMs = raw.OffsetMs,
-                Likes = raw.Likes
+                Likes = raw.Likes,
+                PlusOnes = raw.PlusOnes
             });
         }
 
@@ -129,7 +131,7 @@ public sealed partial class DanmakuLayoutEngine
         // 再按真实 OffsetMs 顺序推进物理防重叠状态。
         var order = Enumerable.Range(0, count)
             .OrderBy(i => _items[i].OffsetMs / 1000)
-            .ThenByDescending(i => _items[i].Likes)
+            .ThenByDescending(i => _items[i].Likes + _items[i].PlusOnes * 3)
             .ThenBy(i => _items[i].OffsetMs)
             .ToArray();
 
@@ -211,7 +213,8 @@ public sealed partial class DanmakuLayoutEngine
             var tw = _widths[i];
             var x = _viewportWidth - progress * (_viewportWidth + tw);
             var y = _bandTop + lane * _lineHeight;
-            output.Add(new ActiveDanmaku(it.Text, x, y, lane));
+            var isHot = it.Likes >= 10 || it.PlusOnes >= 2;
+            output.Add(new ActiveDanmaku(it.Text, x, y, lane, isHot));
         }
     }
 

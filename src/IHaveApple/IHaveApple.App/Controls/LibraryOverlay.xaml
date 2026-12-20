@@ -4,82 +4,184 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid x:Name="RootGrid"
           Visibility="Collapsed"
-          Background="{StaticResource CurtainBrush}"
-          Padding="16,12,16,16">
+          Background="{StaticResource Win11CanvasBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- 顶栏：左侧返回（避免与右上角关闭窗口冲突）+ 三标签 -->
-        <Grid Grid.Row="0" Margin="0,0,0,12">
-            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                <Button Style="{StaticResource CinemaIconButtonStyle}"
-                        Content="&#xE72B;"
-                        ToolTipService.ToolTip="返回播放 (Esc)"
-                        Click="OnBackClicked" />
-                <Button x:Name="TabSearchBtn" Content="搜索" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabSearchClicked" />
-                <Button x:Name="TabHistoryBtn" Content="历史" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabHistoryClicked" />
-                <Button x:Name="TabFavoritesBtn" Content="收藏" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabFavoritesClicked" />
-            </StackPanel>
+        <!-- 顶栏：左侧返回 + Win11 胶囊分页条（搜索 / 榜单 / 片库 / 上新 / 历史 / 收藏） -->
+        <Grid Grid.Row="0" Height="48" Padding="10,6,12,6" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Button Grid.Column="0"
+                    Style="{StaticResource Win11BackButtonStyle}"
+                    Content="&#xE72B;"
+                    ToolTipService.ToolTip="返回播放 (Esc)"
+                    Click="OnBackClicked" />
+
+            <ScrollViewer Grid.Column="1"
+                          HorizontalScrollMode="Auto"
+                          HorizontalScrollBarVisibility="Hidden"
+                          VerticalScrollMode="Disabled"
+                          VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                    <Button x:Name="TabSearchBtn" Content="搜索" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabSearchClicked" />
+                    <Button x:Name="TabRankBtn" Content="榜单" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabRankClicked" />
+                    <Button x:Name="TabFilterBtn" Content="片库" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabFilterClicked" />
+                    <Button x:Name="TabCalendarBtn" Content="上新" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabCalendarClicked" />
+                    <Button x:Name="TabHistoryBtn" Content="历史" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabHistoryClicked" />
+                    <Button x:Name="TabFavoritesBtn" Content="收藏" Style="{StaticResource CinemaPillButtonStyle}" Click="OnTabFavoritesClicked" />
+                </StackPanel>
+            </ScrollViewer>
         </Grid>
 
-        <!-- 搜索框、实时联想与最近/热搜词 -->
-        <StackPanel x:Name="SearchHeader" Grid.Row="1" Spacing="8" Margin="0,0,0,12">
-            <Grid ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBox x:Name="SearchBox"
-                         Grid.Column="0"
-                         PlaceholderText="搜剧名或关键词..."
-                         Background="{StaticResource WingBrush}"
-                         Foreground="{StaticResource SubtitleBrush}"
-                         BorderBrush="{StaticResource LineBrush}"
-                         CornerRadius="8"
-                         TextChanged="OnSearchTextChanged"
-                         KeyDown="OnSearchKeyDown" />
-                <Button Grid.Column="1"
-                        Content="搜索"
-                        Style="{StaticResource CinemaPrimaryButtonStyle}"
-                        Click="OnSearchSubmitClicked" />
-            </Grid>
-            <!-- 实时搜索联想词 -->
-            <ScrollViewer x:Name="SuggestScroller" Visibility="Collapsed" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
-                <StackPanel x:Name="SuggestPanel" Orientation="Horizontal" Spacing="6" />
-            </ScrollViewer>
-            <!-- 最近搜索 -->
-            <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
-                <StackPanel x:Name="RecentChipsPanel" Orientation="Horizontal" Spacing="6" />
-            </ScrollViewer>
-            <!-- 猜你想搜 / 热搜词 -->
-            <StackPanel x:Name="HotSearchSection" Visibility="Collapsed" Spacing="6">
-                <TextBlock Text="猜你想搜" FontFamily="{StaticResource UiMediumFont}" FontSize="12" Foreground="{StaticResource AsideBrush}" />
-                <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
-                    <StackPanel x:Name="HotChipsPanel" Orientation="Horizontal" Spacing="6" />
+        <!-- 子导航 / 筛选 / 搜索头区 -->
+        <Border Grid.Row="1"
+                Background="{StaticResource Win11CanvasBrush}"
+                BorderBrush="{StaticResource Win11DividerBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="14,0,14,10">
+            <StackPanel Spacing="8">
+                <!-- 1) 搜索头：输入框 + 类型筛选 + 实时联想 + 最近搜索 -->
+                <StackPanel x:Name="SearchHeader" Spacing="8" Visibility="Collapsed">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="SearchBox"
+                                 Grid.Column="0"
+                                 Height="34"
+                                 PlaceholderText="搜剧名、主角或关键词..."
+                                 CornerRadius="4"
+                                 TextChanged="OnSearchTextChanged"
+                                 KeyDown="OnSearchKeyDown" />
+                        <Button Grid.Column="1"
+                                Content="搜索"
+                                Style="{StaticResource Win11AccentButtonStyle}"
+                                Click="OnSearchSubmitClicked" />
+                    </Grid>
+                    <!-- 搜索筛选（真人/漫剧/AI剧/未看过） -->
+                    <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="SearchFilterPanel" Orientation="Horizontal" Spacing="6" />
+                    </ScrollViewer>
+                    <!-- 实时搜索联想词 -->
+                    <ScrollViewer x:Name="SuggestScroller" Visibility="Collapsed" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="SuggestPanel" Orientation="Horizontal" Spacing="6" />
+                    </ScrollViewer>
+                    <!-- 最近搜索 -->
+                    <ScrollViewer x:Name="RecentScroller" Visibility="Collapsed" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="RecentChipsPanel" Orientation="Horizontal" Spacing="6" />
+                    </ScrollViewer>
+                </StackPanel>
+
+                <!-- 2) 榜单头：大类（全部/真人/漫剧/AI剧/系列剧/演员） + 子榜 -->
+                <StackPanel x:Name="RankHeader" Spacing="6" Visibility="Collapsed">
+                    <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="RankContentPanel" Orientation="Horizontal" Spacing="6" />
+                    </ScrollViewer>
+                    <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                        <StackPanel x:Name="RankBoardPanel" Orientation="Horizontal" Spacing="6" />
+                    </ScrollViewer>
+                </StackPanel>
+
+                <!-- 3) 片库多维筛选头 -->
+                <StackPanel x:Name="FilterHeader" Spacing="6" Visibility="Collapsed" />
+
+                <!-- 4) 上新日历日期条 -->
+                <ScrollViewer x:Name="CalendarHeader"
+                              Visibility="Collapsed"
+                              HorizontalScrollMode="Auto"
+                              HorizontalScrollBarVisibility="Hidden"
+                              VerticalScrollMode="Disabled">
+                    <StackPanel x:Name="CalendarDatesPanel" Orientation="Horizontal" Spacing="6" />
                 </ScrollViewer>
+
+                <!-- 5) 演员主页头卡（从演员榜进入） -->
+                <Border x:Name="ActorProfileHeader"
+                        Visibility="Collapsed"
+                        Style="{StaticResource Win11SettingsCardStyle}"
+                        Padding="14,12">
+                    <Grid ColumnSpacing="14">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="ActorAvatarBorder"
+                                Grid.Column="0"
+                                Width="52"
+                                Height="52"
+                                CornerRadius="26"
+                                Background="{StaticResource CrabappleDeepBrush}">
+                            <Grid>
+                                <TextBlock x:Name="ActorAvatarInitial"
+                                           Text="演"
+                                           FontFamily="{StaticResource UiBoldFont}"
+                                           FontSize="18"
+                                           Foreground="{StaticResource Win11TextPrimaryBrush}"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center" />
+                                <Image x:Name="ActorAvatarImage" Stretch="UniformToFill" />
+                            </Grid>
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock x:Name="ActorNameText" Style="{StaticResource Win11CardTitleStyle}" FontSize="16" />
+                                <TextBlock x:Name="ActorStatsText" Style="{StaticResource Win11CardDescStyle}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <TextBlock x:Name="ActorBioText" Style="{StaticResource Win11CardDescStyle}" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <Button Grid.Column="2"
+                                Content="返回榜单"
+                                Style="{StaticResource Win11SecondaryButtonStyle}"
+                                VerticalAlignment="Center"
+                                Click="OnActorBackToRankClicked" />
+                    </Grid>
+                </Border>
             </StackPanel>
-        </StackPanel>
+        </Border>
 
-        <!-- 列表内容（宽屏自适应 2~3 列网格，居中限宽） -->
-        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
-            <Grid x:Name="ItemsGrid"
-                  MaxWidth="1120"
-                  HorizontalAlignment="Stretch"
-                  ColumnSpacing="10"
-                  RowSpacing="10" />
-        </ScrollViewer>
+        <!-- 主内容滚动区（宽屏自动 2~3 列网格 + 分页加载更多） -->
+        <Grid Grid.Row="2" Background="{StaticResource Win11ContentPaneBrush}">
+            <ScrollViewer x:Name="BodyScroll" VerticalScrollBarVisibility="Auto">
+                <StackPanel MaxWidth="1120"
+                            HorizontalAlignment="Stretch"
+                            Padding="14,12,14,24"
+                            Spacing="12">
+                    <!-- 搜索空态区：猜你想搜 + 热点话题 + 热搜榜 -->
+                    <StackPanel x:Name="HotDiscoveryPanel" Visibility="Collapsed" Spacing="12" />
 
-        <!-- 空态 / 加载提示 -->
-        <TextBlock x:Name="EmptyHintText"
-                   Grid.Row="2"
-                   Visibility="Collapsed"
-                   HorizontalAlignment="Center"
-                   VerticalAlignment="Center"
-                   FontFamily="{StaticResource UiFont}"
-                   FontSize="14"
-                   Foreground="{StaticResource AsideBrush}" />
+                    <!-- 卡片网格 -->
+                    <Grid x:Name="ItemsGrid"
+                          HorizontalAlignment="Stretch"
+                          ColumnSpacing="10"
+                          RowSpacing="10" />
+
+                    <!-- 分页加载更多按钮 -->
+                    <Button x:Name="LoadMoreBtn"
+                            Visibility="Collapsed"
+                            Content="加载更多"
+                            Style="{StaticResource Win11SecondaryButtonStyle}"
+                            HorizontalAlignment="Center"
+                            MinWidth="140"
+                            Click="OnLoadMoreClicked" />
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- 空态 / 加载提示 -->
+            <TextBlock x:Name="EmptyHintText"
+                       Visibility="Collapsed"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       FontFamily="{StaticResource UiFont}"
+                       FontSize="14"
+                       Foreground="{StaticResource Win11TextSecondaryBrush}" />
+        </Grid>
     </Grid>
 </UserControl>

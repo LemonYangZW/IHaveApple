@@ -288,4 +288,26 @@ public sealed class CoreTests
         var tenSecItems = active.Where(a => a.Text != "666").ToList();
         Assert.True(tenSecItems.Count <= 4, $"expected at most 4 items from saturated 10s bucket, got {tenSecItems.Count}");
     }
+
+    [Fact]
+    public void DanmakuLayoutEngine_HighlightsPlusOnesResonanceAndFormatsMultiplier()
+    {
+        var engine = new DanmakuLayoutEngine();
+        engine.UpdateViewport(540, 960);
+        engine.SetItems(
+        [
+            new DanmakuItem { Id = "p1", Text = "男主太帅了", OffsetMs = 1000, Likes = 5, PlusOnes = 3 },
+            new DanmakuItem { Id = "p2", Text = "普通弹幕", OffsetMs = 1100, Likes = 1, PlusOnes = 0 }
+        ]);
+
+        var active = new List<ActiveDanmaku>();
+        engine.ComputeActive(2000, active);
+
+        var hot = active.First(a => a.Text.StartsWith("男主太帅了"));
+        Assert.Equal("男主太帅了 ×4", hot.Text);
+        Assert.True(hot.IsHot);
+
+        var normal = active.First(a => a.Text == "普通弹幕");
+        Assert.False(normal.IsHot);
+    }
 }

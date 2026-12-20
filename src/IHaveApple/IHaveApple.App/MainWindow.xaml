@@ -142,11 +142,11 @@
                        HorizontalAlignment="Center" />
         </StackPanel>
 
-        <!-- 全剧终浮层（多季短剧自动显示「继续看下一季」） -->
+        <!-- 全剧终浮层（多季短剧自动显示「继续看下一季」+ 相似好剧推荐） -->
         <Grid x:Name="EndScreenOverlay"
               Visibility="Collapsed"
               Background="{StaticResource CurtainScrimBrush}">
-            <StackPanel Spacing="14" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="340">
+            <StackPanel Spacing="14" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="360" Padding="16">
                 <TextBlock Text="全剧终"
                            FontFamily="{StaticResource UiBoldFont}"
                            FontSize="22"
@@ -163,6 +163,14 @@
                         Padding="18,9"
                         HorizontalAlignment="Center"
                         Click="OnReplayClicked" />
+                <StackPanel x:Name="EndRecommendSection" Visibility="Collapsed" Spacing="8" Margin="0,8,0,0">
+                    <TextBlock Text="喜欢这部剧的人还在看"
+                               FontFamily="{StaticResource UiMediumFont}"
+                               FontSize="12"
+                               Foreground="{StaticResource AsideBrush}"
+                               HorizontalAlignment="Center" />
+                    <StackPanel x:Name="EndRecommendList" Spacing="6" />
+                </StackPanel>
             </StackPanel>
         </Grid>
 
@@ -258,6 +266,7 @@
                     <!-- 右侧功能 + 窄窗折叠菜单 + 窗口按钮 -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                         <Button x:Name="SearchBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE721;" ToolTipService.ToolTip="搜索" Click="OnOpenSearchClicked" />
+                        <Button x:Name="RankBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE9D9;" ToolTipService.ToolTip="榜单 / 片库 / 上新" Click="OnOpenRankClicked" />
                         <Button x:Name="HistoryBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE81C;" ToolTipService.ToolTip="观看历史" Click="OnOpenHistoryClicked" />
                         <Button x:Name="FavoritesBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE734;" ToolTipService.ToolTip="收藏夹" Click="OnOpenFavoritesClicked" />
                         <Button x:Name="SettingsBtn" Style="{StaticResource CinemaIconButtonStyle}" Content="&#xE713;" ToolTipService.ToolTip="设置" Click="OnOpenSettingsClicked" />
@@ -270,6 +279,10 @@
                                 ToolTipService.ToolTip="更多功能">
                             <Button.Flyout>
                                 <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <MenuFlyoutItem Text="短剧榜单 / 演员榜" Click="OnOpenRankClicked" />
+                                    <MenuFlyoutItem Text="多维片库筛选" Click="OnOpenFilterClicked" />
+                                    <MenuFlyoutItem Text="上新日历" Click="OnOpenCalendarClicked" />
+                                    <MenuFlyoutSeparator />
                                     <MenuFlyoutItem Text="观看历史" Click="OnOpenHistoryClicked" />
                                     <MenuFlyoutItem Text="收藏夹" Click="OnOpenFavoritesClicked" />
                                     <MenuFlyoutItem Text="设置" Click="OnOpenSettingsClicked" />
@@ -317,6 +330,13 @@
                                    FontSize="16"
                                    Foreground="{StaticResource SubtitleBrush}"
                                    MaxLines="2"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="InfoDramaRichMeta"
+                                   Visibility="Collapsed"
+                                   FontFamily="{StaticResource UiMediumFont}"
+                                   FontSize="11"
+                                   Foreground="#FFF3C677"
+                                   MaxLines="1"
                                    TextTrimming="CharacterEllipsis" />
                         <TextBlock x:Name="InfoDramaDesc"
                                    FontFamily="{StaticResource UiFont}"

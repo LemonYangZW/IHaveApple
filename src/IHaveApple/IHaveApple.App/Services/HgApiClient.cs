@@ -31,7 +31,11 @@ public sealed class HgApiClient : IDisposable
     private readonly SettingsStore _settings;
     private readonly ConcurrentDictionary<string, List<EpisodeItem>> _episodeCache = new();
     private readonly ConcurrentDictionary<string, List<DanmakuItem>> _danmakuCache = new();
+    private readonly ConcurrentDictionary<string, long> _danmakuTotalCache = new();
     private readonly ConcurrentDictionary<string, List<SeasonItem>> _seasonCache = new();
+    private readonly ConcurrentDictionary<string, SeriesDetailResponse> _seriesDetailCache = new();
+    private readonly ConcurrentDictionary<string, RecommendResponse> _recommendCache = new();
+    private readonly ConcurrentDictionary<string, List<FilterRowItem>> _filterPanelCache = new();
     private readonly SemaphoreSlim _coverSem = new(4, 4);
     private HotSearchResponse? _hotSearchCache;
     private DateTime _hotSearchCachedAt;
@@ -99,12 +103,14 @@ public sealed class HgApiClient : IDisposable
         return feed;
     }
 
-    public async Task<SearchResponse> SearchAsync(string query, string cursor = "", int pageSize = 20, CancellationToken ct = default)
+    public async Task<SearchResponse> SearchAsync(string query, string cursor = "", int pageSize = 20, string filter = "", CancellationToken ct = default)
     {
         await EnsureReadyAsync(ct);
         var url = $"{OhgdProcessHost.BaseUrl}/v1/search?q={Uri.EscapeDataString(query)}&page_size={pageSize}";
         if (!string.IsNullOrEmpty(cursor))
             url += $"&cursor={Uri.EscapeDataString(cursor)}";
+        if (!string.IsNullOrEmpty(filter))
+            url += $"&filter={Uri.EscapeDataString(filter)}";
 
         var resp = await _http.GetFromJsonAsync(url, AppJsonContext.Default.SearchResponse, ct) ?? new SearchResponse { Query = query };
         DecorateDramas(resp.Items);
@@ -285,6 +291,42 @@ public sealed class HgApiClient : IDisposable
         }
     }
 
+    /// <summary>返回当前剧的高能集索引集合（点赞显著高于中位数的前 10%）与新更集索引集合（0-based）。</summary>
+    public (HashSet<int> HotIndices, HashSet<int> NewIndices) GetEpisodeBadges(string seriesId)
+    {
+        var hot = new HashSet<int>();
+        var newly = new HashSet<int>();
+        if (!_episodeCache.TryGetValue(seriesId, out var eps) || eps.Count == 0)
+            return (hot, newly);
+
+        var diggs = new List<long>(eps.Count);
+        for (var i = 0; i < eps.Count; i++)
+        {
+            if (eps[i].IsNew) newly.Add(i);
+            if (eps[i].DiggCount > 0) diggs.Add(eps[i].DiggCount);
+        }
+
+        if (diggs.Count >= 4)
+        {
+            diggs.Sort();
+            var median = diggs[diggs.Count / 2];
+            var p90 = diggs[(int)Math.Min(diggs.Count - 1, Math.Floor(diggs.Count * 0.88))];
+            var threshold = Math.Max(2000L, Math.Max((long)(median * 1.6), p90));
+            for (var i = 0; i < eps.Count; i++)
+            {
+                if (eps[i].DiggCount >= threshold)
+                    hot.Add(i);
+            }
+        }
+        return (hot, newly);
+    }
+
+    public long GetKnownDanmakuTotal(string seriesId, int epIndex)
+    {
+        var key = $"{seriesId}_{epIndex}";
+        return _danmakuTotalCache.TryGetValue(key, out var total) ? total : 0;
+    }
+
     public async Task<List<SeasonItem>> GetSeasonsAsync(string seriesId, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(seriesId)) return [];
@@ -293,7 +335,8 @@ public sealed class HgApiClient : IDisposable
         {
             await EnsureReadyAsync(ct);
             var url = $"{OhgdProcessHost.BaseUrl}/v1/seasons/{Uri.EscapeDataString(seriesId)}";
-            var list = await _http.GetFromJsonAsync(url, AppJsonContext.Default.ListSeasonItem, ct) ?? [];
+            var album = await _http.GetFromJsonAsync(url, AppJsonContext.Default.AlbumResponse, ct);
+            var list = album?.Seasons ?? [];
             _seasonCache[seriesId] = list;
             return list;
         }
@@ -301,6 +344,141 @@ public sealed class HgApiClient : IDisposable
         {
             return [];
         }
+    }
+
+    public async Task<SeriesDetailResponse?> GetSeriesDetailAsync(string seriesId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(seriesId)) return null;
+        if (_seriesDetailCache.TryGetValue(seriesId, out var cached)) return cached;
+        try
+        {
+            await EnsureReadyAsync(ct);
+            var url = $"{OhgdProcessHost.BaseUrl}/v1/series/{Uri.EscapeDataString(seriesId)}";
+            var detail = await _http.GetFromJsonAsync(url, AppJsonContext.Default.SeriesDetailResponse, ct);
+            if (detail is not null) _seriesDetailCache[seriesId] = detail;
+            return detail;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<RecommendResponse?> GetRecommendAsync(string seriesId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(seriesId)) return null;
+        if (_recommendCache.TryGetValue(seriesId, out var cached)) return cached;
+        try
+        {
+            await EnsureReadyAsync(ct);
+            var url = $"{OhgdProcessHost.BaseUrl}/v1/recommend/{Uri.EscapeDataString(seriesId)}";
+            var rec = await _http.GetFromJsonAsync(url, AppJsonContext.Default.RecommendResponse, ct);
+            if (rec?.Items is not null)
+            {
+                DecorateDramas(rec.Items);
+                _recommendCache[seriesId] = rec;
+            }
+            return rec;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<ShortRankingResponse?> GetShortRankAsync(string content = "", string board = "", string cursor = "", CancellationToken ct = default)
+    {
+        await EnsureReadyAsync(ct);
+        var q = new List<string>();
+        if (!string.IsNullOrEmpty(content)) q.Add($"content={Uri.EscapeDataString(content)}");
+        if (!string.IsNullOrEmpty(board)) q.Add($"board={Uri.EscapeDataString(board)}");
+        if (!string.IsNullOrEmpty(cursor)) q.Add($"cursor={Uri.EscapeDataString(cursor)}");
+        var url = $"{OhgdProcessHost.BaseUrl}/v1/rank" + (q.Count > 0 ? "?" + string.Join("&", q) : "");
+        return await _http.GetFromJsonAsync(url, AppJsonContext.Default.ShortRankingResponse, ct);
+    }
+
+    public async Task<List<FilterRowItem>> GetFilterPanelAsync(string genre = "", CancellationToken ct = default)
+    {
+        var cacheKey = genre ?? "";
+        if (_filterPanelCache.TryGetValue(cacheKey, out var cached)) return cached;
+        await EnsureReadyAsync(ct);
+        var url = $"{OhgdProcessHost.BaseUrl}/v1/filter/panel";
+        if (!string.IsNullOrEmpty(genre)) url += $"?genre={Uri.EscapeDataString(genre)}";
+        var rows = await _http.GetFromJsonAsync(url, AppJsonContext.Default.ListFilterRowItem, ct) ?? [];
+        if (rows.Count > 0) _filterPanelCache[cacheKey] = rows;
+        return rows;
+    }
+
+    public async Task<ShortFilterResponse> FilterDramasAsync(IReadOnlyDictionary<string, string> selections, string cursor = "", CancellationToken ct = default)
+    {
+        await EnsureReadyAsync(ct);
+        var q = new List<string>();
+        if (selections.Count > 0)
+        {
+            var sel = string.Join(",", selections.Where(kv => !string.IsNullOrWhiteSpace(kv.Value)).Select(kv => $"{kv.Key}:{kv.Value}"));
+            if (!string.IsNullOrEmpty(sel)) q.Add($"sel={Uri.EscapeDataString(sel)}");
+        }
+        if (!string.IsNullOrEmpty(cursor)) q.Add($"cursor={Uri.EscapeDataString(cursor)}");
+        var url = $"{OhgdProcessHost.BaseUrl}/v1/filter" + (q.Count > 0 ? "?" + string.Join("&", q) : "");
+        var resp = await _http.GetFromJsonAsync(url, AppJsonContext.Default.ShortFilterResponse, ct) ?? new ShortFilterResponse();
+        DecorateDramas(resp.Items);
+        return resp;
+    }
+
+    public async Task<NewReleasePageResponse?> GetNewReleasesAsync(string date = "", string cursor = "", CancellationToken ct = default)
+    {
+        await EnsureReadyAsync(ct);
+        var q = new List<string>();
+        if (!string.IsNullOrEmpty(date)) q.Add($"date={Uri.EscapeDataString(date)}");
+        if (!string.IsNullOrEmpty(cursor)) q.Add($"cursor={Uri.EscapeDataString(cursor)}");
+        var url = $"{OhgdProcessHost.BaseUrl}/v1/new-releases" + (q.Count > 0 ? "?" + string.Join("&", q) : "");
+        return await _http.GetFromJsonAsync(url, AppJsonContext.Default.NewReleasePageResponse, ct);
+    }
+
+    public async Task<PersonProfile?> GetPersonProfileAsync(string userId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return null;
+        await EnsureReadyAsync(ct);
+        var url = $"{OhgdProcessHost.BaseUrl}/v1/person/{Uri.EscapeDataString(userId)}";
+        return await _http.GetFromJsonAsync(url, AppJsonContext.Default.PersonProfile, ct);
+    }
+
+    public async Task<PersonWorkPageResponse?> GetPersonWorksAsync(string userId, string cursor = "", CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return null;
+        await EnsureReadyAsync(ct);
+        var url = $"{OhgdProcessHost.BaseUrl}/v1/person/{Uri.EscapeDataString(userId)}/works";
+        if (!string.IsNullOrEmpty(cursor)) url += $"?cursor={Uri.EscapeDataString(cursor)}";
+        return await _http.GetFromJsonAsync(url, AppJsonContext.Default.PersonWorkPageResponse, ct);
+    }
+
+    public async Task<string?> DownloadImageToCacheAsync(string cacheKey, string url, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        Directory.CreateDirectory(CoverCacheDir);
+        var local = Path.Combine(CoverCacheDir, $"{SanitizeFileName(cacheKey)}.img");
+        if (File.Exists(local) && new FileInfo(local).Length > 512)
+            return new Uri(local).AbsoluteUri;
+        try
+        {
+            using var resp = await _http.GetAsync(url, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+            if (!IsStandardWebImage(bytes)) return null;
+            await File.WriteAllBytesAsync(local, bytes, ct);
+            return new Uri(local).AbsoluteUri;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static string FormatCount(long count)
+    {
+        if (count >= 100_000_000) return $"{count / 100_000_000.0:0.0}亿";
+        if (count >= 10_000) return $"{count / 10_000.0:0.#}万";
+        return count.ToString();
     }
 
     /// <summary>
@@ -634,6 +812,8 @@ public sealed class HgApiClient : IDisposable
                 break;
             }
             if (resp is null) break;
+            if (resp.Total > 0)
+                _danmakuTotalCache[key] = resp.Total;
             if (resp.Items is not null)
             {
                 foreach (var raw in resp.Items)

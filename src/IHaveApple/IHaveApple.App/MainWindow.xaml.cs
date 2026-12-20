@@ -394,6 +394,8 @@ public sealed partial class MainWindow : Window
         ErrorOverlay.Visibility = Visibility.Collapsed;
 
         UpdateDramaChromeUi();
+        InfoDramaRichMeta.Visibility = Visibility.Collapsed;
+        _ = LoadSeriesRichMetaAsync(drama.Id);
         if (!_api.IsEpisodeCachedLocally(drama.Id, 0))
             ShowLoadingDelayed($"正在载入《{drama.Title}》...");
 
@@ -503,6 +505,17 @@ public sealed partial class MainWindow : Window
             _smtc.UpdateMetadata(_currentDrama.Title, $"第 {epIndex + 1} 集", _currentDrama.LocalCoverPath ?? _currentDrama.CoverUrl);
             _saveTimer.Start();
 
+            // 更新清晰度按钮提示（含真实编码与文件体积）
+            var activeQ = play.Qualities.FirstOrDefault(q =>
+                string.Equals(q.Definition, play.Definition, StringComparison.OrdinalIgnoreCase)) ?? play.Qualities.FirstOrDefault();
+            if (activeQ is not null)
+            {
+                var qParts = new List<string> { string.IsNullOrEmpty(play.Definition) ? _settings.Prefs.Quality : play.Definition.ToUpperInvariant() };
+                if (!string.IsNullOrWhiteSpace(activeQ.Codec)) qParts.Add(activeQ.Codec.ToUpperInvariant());
+                if (activeQ.Size > 0) qParts.Add(HgApiClient.FormatBytes(activeQ.Size));
+                ToolTipService.SetToolTip(QualityBtn, $"清晰度 · {string.Join(" / ", qParts)}");
+            }
+
             // 后台加载弹幕；等当前集出首帧后再触发后继 5 集预载，绝不抢占当前起播带宽
             _pendingPreloadAfterFirstFrame = true;
             _ = LoadDanmakuForCurrentAsync(_currentDrama.Id, epIndex, ct);
@@ -526,6 +539,10 @@ public sealed partial class MainWindow : Window
             if (!ct.IsCancellationRequested && _currentDrama?.Id == dramaId && _currentEpIndex == epIndex)
             {
                 DanmakuLayer.SetItems(items, _player.Position);
+                var total = _api.GetKnownDanmakuTotal(dramaId, epIndex);
+                ToolTipService.SetToolTip(DanmakuBtn, total > 0
+                    ? $"弹幕开关 · 本集 {HgApiClient.FormatCount(total)} 条弹幕"
+                    : "弹幕开关");
             }
         }
         catch { }
@@ -770,9 +787,12 @@ public sealed partial class MainWindow : Window
         if (_currentEpIndex + 1 >= _currentDrama.EpisodeCount)
         {
             NextSeasonBtn.Visibility = Visibility.Collapsed;
+            EndRecommendSection.Visibility = Visibility.Collapsed;
+            EndRecommendList.Children.Clear();
             EndScreenOverlay.Visibility = Visibility.Visible;
             FadeChrome(visible: true);
             _ = ProbeNextSeasonAsync(_currentDrama.Id);
+            _ = LoadEndScreenRecommendAsync(_currentDrama.Id);
             return;
         }
         if (_settings.Prefs.AutoNext || _heldAtEnd)
@@ -1270,6 +1290,9 @@ public sealed partial class MainWindow : Window
             btn.Height = m.TitleButtonSize;
         }
         HistoryBtn.Visibility = m.ShowTitleHistoryBtn ? Visibility.Visible : Visibility.Collapsed;
+        RankBtn.Visibility = m.ShowTitleHistoryBtn ? Visibility.Visible : Visibility.Collapsed;
+        RankBtn.Width = m.TitleButtonSize;
+        RankBtn.Height = m.TitleButtonSize;
         FavoritesBtn.Visibility = m.ShowTitleFavoritesBtn ? Visibility.Visible : Visibility.Collapsed;
         SettingsBtn.Visibility = m.ShowTitleSettingsBtn ? Visibility.Visible : Visibility.Collapsed;
         PinBtn.Visibility = m.ShowTitlePinBtn ? Visibility.Visible : Visibility.Collapsed;
@@ -1499,7 +1522,8 @@ public sealed partial class MainWindow : Window
         }
         var frac = SeekSlider.Maximum > 0 ? _player.Position / SeekSlider.Maximum : 0;
         var cachedSet = _api.GetCachedEpisodeIndices(_currentDrama.Id);
-        EpisodeSheet.Open(_currentDrama.EpisodeCount, _currentEpIndex, frac, cachedSet);
+        var (hotSet, newSet) = _api.GetEpisodeBadges(_currentDrama.Id);
+        EpisodeSheet.Open(_currentDrama.EpisodeCount, _currentEpIndex, frac, cachedSet, hotSet, newSet);
         ControlsBarGrid.Background = (Brush)Application.Current.Resources["ScrimDeepBrush"];
         UpdateDramaChromeUi();
         FadeChrome(visible: true);
@@ -1830,6 +1854,54 @@ public sealed partial class MainWindow : Window
         _settings.Save();
     }
 
+    private async Task LoadSeriesRichMetaAsync(string seriesId)
+    {
+        var detail = await _api.GetSeriesDetailAsync(seriesId);
+        if (detail is null || _currentDrama?.Id != seriesId) return;
+
+        var parts = new List<string>();
+        if (detail.Heat > 0) parts.Add($"{HgApiClient.FormatCount(detail.Heat)}热度");
+        if (detail.PlayCount > 0) parts.Add($"{HgApiClient.FormatCount(detail.PlayCount)}播放");
+        if (detail.FollowCount > 0) parts.Add($"{HgApiClient.FormatCount(detail.FollowCount)}追剧");
+        foreach (var row in detail.Rows.Take(2))
+        {
+            if (!string.IsNullOrWhiteSpace(row.Text))
+                parts.Add(row.Text);
+        }
+        if (detail.Novel is not null && !string.IsNullOrWhiteSpace(detail.Novel.Title))
+            parts.Add($"原著《{detail.Novel.Title}》");
+
+        if (parts.Count > 0)
+        {
+            InfoDramaRichMeta.Text = string.Join(" · ", parts);
+            InfoDramaRichMeta.Visibility = Visibility.Visible;
+        }
+    }
+
+    private async Task LoadEndScreenRecommendAsync(string seriesId)
+    {
+        var rec = await _api.GetRecommendAsync(seriesId);
+        if (rec is null || rec.Items.Count == 0 || _currentDrama?.Id != seriesId || EndScreenOverlay.Visibility != Visibility.Visible)
+            return;
+
+        EndRecommendList.Children.Clear();
+        var pillStyle = (Style)Application.Current.Resources["CinemaPillButtonStyle"];
+        foreach (var item in rec.Items.Take(4))
+        {
+            var captured = item;
+            var label = item.EpisodeCount > 0 ? $"{item.Title}（{item.EpisodeCount}集）" : item.Title;
+            var btn = new Button
+            {
+                Content = label,
+                Style = pillStyle,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            btn.Click += (_, _) => _ = OpenDramaAsync(captured, enterFullSeries: true);
+            EndRecommendList.Children.Add(btn);
+        }
+        EndRecommendSection.Visibility = EndRecommendList.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private async Task ProbeNextSeasonAsync(string seriesId)
     {
         var seasons = await _api.GetSeasonsAsync(seriesId);
@@ -1955,6 +2027,9 @@ public sealed partial class MainWindow : Window
     }
 
     private void OnOpenSearchClicked(object sender, RoutedEventArgs e) => OpenLibraryOverlay(LibraryTab.Search);
+    private void OnOpenRankClicked(object sender, RoutedEventArgs e) => OpenLibraryOverlay(LibraryTab.Rank);
+    private void OnOpenFilterClicked(object sender, RoutedEventArgs e) => OpenLibraryOverlay(LibraryTab.Filter);
+    private void OnOpenCalendarClicked(object sender, RoutedEventArgs e) => OpenLibraryOverlay(LibraryTab.Calendar);
     private void OnOpenHistoryClicked(object sender, RoutedEventArgs e) => OpenLibraryOverlay(LibraryTab.History);
     private void OnOpenFavoritesClicked(object sender, RoutedEventArgs e) => OpenLibraryOverlay(LibraryTab.Favorites);
     private void OnOpenSettingsClicked(object sender, RoutedEventArgs e) => OpenSettingsOverlay();
