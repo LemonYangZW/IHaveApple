@@ -1,15 +1,38 @@
 using IHaveApple.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.Storage.Pickers;
+using Windows.System;
+using WinRT.Interop;
 
 namespace IHaveApple.Controls;
 
 public sealed partial class SettingsOverlay : UserControl
 {
+    private static readonly (string Action, string Label)[] ShortcutDefs =
+    [
+        ("playPause", "播放 / 暂停"),
+        ("seekBack", "快退 5 秒"),
+        ("seekForward", "快进 5 秒"),
+        ("prevEpisode", "上一集 / 上一部"),
+        ("nextEpisode", "下一集 / 下一部"),
+        ("episodes", "打开选集"),
+        ("fullscreen", "全屏沉浸"),
+        ("mute", "静音切换"),
+        ("favorite", "收藏当前剧"),
+        ("danmaku", "弹幕开关"),
+        ("speedDown", "降低倍速"),
+        ("speedUp", "提高倍速")
+    ];
+
     private SettingsStore? _settings;
     private HgApiClient? _api;
     private UpdaterService? _updater;
+    private IntPtr _ownerHwnd;
     private bool _loading;
+    private string? _capturingAction;
+    private Button? _capturingButton;
 
     public bool IsOpen => RootGrid.Visibility == Visibility.Visible;
 
@@ -23,11 +46,12 @@ public sealed partial class SettingsOverlay : UserControl
         InitializeComponent();
     }
 
-    public void Bind(SettingsStore settings, HgApiClient api, UpdaterService updater)
+    public void Bind(SettingsStore settings, HgApiClient api, UpdaterService updater, IntPtr ownerHwnd)
     {
         _settings = settings;
         _api = api;
         _updater = updater;
+        _ownerHwnd = ownerHwnd;
     }
 
     public void UpdateGpuStatus(string hwdec)
@@ -47,6 +71,11 @@ public sealed partial class SettingsOverlay : UserControl
         PauseOnMinToggle.IsOn = p.PauseOnMinimize;
         TitleCardToggle.IsOn = p.TitleCard;
         DanmakuToggle.IsOn = p.Danmaku;
+        DanmakuOpacitySlider.Value = Math.Round(Math.Clamp(p.DanmakuOpacity, 0.35, 1.0) * 100);
+        DanmakuOpacityLabel.Text = $"弹幕透明度 {Math.Round(DanmakuOpacitySlider.Value)}%";
+        SelectByTag(DanmakuDensityCombo, p.DanmakuDensity);
+        SelectByTag(DanmakuAreaCombo, p.DanmakuArea);
+        DanmakuFilterEmojiToggle.IsOn = p.DanmakuFilterEmojiTags;
         KeepAwakeToggle.IsOn = p.KeepAwake;
         FitWindowToggle.IsOn = p.FitWindow;
         AlwaysOnTopToggle.IsOn = p.AlwaysOnTop;
@@ -63,6 +92,7 @@ public sealed partial class SettingsOverlay : UserControl
 
         CachePathText.Text = $"缓存目录：{_settings.EffectiveCacheRoot}";
         VersionText.Text = $"当前版本：{_updater?.CurrentVersion ?? "dev"}";
+        RebuildShortcutsList();
         _loading = false;
 
         RootGrid.Visibility = Visibility.Visible;
@@ -91,6 +121,12 @@ public sealed partial class SettingsOverlay : UserControl
         p.PauseOnMinimize = PauseOnMinToggle.IsOn;
         p.TitleCard = TitleCardToggle.IsOn;
         p.Danmaku = DanmakuToggle.IsOn;
+        p.DanmakuOpacity = Math.Clamp(DanmakuOpacitySlider.Value / 100.0, 0.35, 1.0);
+        if (DanmakuDensityCombo.SelectedItem is ComboBoxItem dd && dd.Tag is string dds)
+            p.DanmakuDensity = dds;
+        if (DanmakuAreaCombo.SelectedItem is ComboBoxItem da && da.Tag is string das)
+            p.DanmakuArea = das;
+        p.DanmakuFilterEmojiTags = DanmakuFilterEmojiToggle.IsOn;
         p.KeepAwake = KeepAwakeToggle.IsOn;
         p.FitWindow = FitWindowToggle.IsOn;
         p.AlwaysOnTop = AlwaysOnTopToggle.IsOn;
@@ -154,6 +190,120 @@ public sealed partial class SettingsOverlay : UserControl
 
     private void OnPrefChanged(object sender, RoutedEventArgs e) => SaveFromUi();
     private void OnComboChanged(object sender, SelectionChangedEventArgs e) => SaveFromUi();
+
+    private void OnDanmakuOpacityChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (DanmakuOpacityLabel is not null)
+            DanmakuOpacityLabel.Text = $"弹幕透明度 {Math.Round(e.NewValue)}%";
+        SaveFromUi();
+    }
+
+    private async void OnChangeCacheDirClicked(object sender, RoutedEventArgs e)
+    {
+        if (_api is null || _settings is null || _ownerHwnd == IntPtr.Zero) return;
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, _ownerHwnd);
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder is null) return;
+
+            ToastRequested?.Invoke("正在切换缓存目录并重启片源服务...");
+            await _api.SwitchCacheDirAsync(folder.Path);
+            CachePathText.Text = $"缓存目录：{_settings.EffectiveCacheRoot}";
+            await RefreshCacheSizeAsync();
+            ToastRequested?.Invoke("缓存目录已更新");
+        }
+        catch (Exception ex)
+        {
+            ToastRequested?.Invoke($"切换目录失败：{ex.Message}");
+        }
+    }
+
+    private void RebuildShortcutsList()
+    {
+        if (_settings is null) return;
+        ShortcutsListPanel.Children.Clear();
+        _capturingAction = null;
+        _capturingButton = null;
+
+        var subtitleBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SubtitleBrush"];
+        var pillStyle = (Style)Application.Current.Resources["CinemaPillButtonStyle"];
+
+        foreach (var (action, label) in ShortcutDefs)
+        {
+            var row = new Grid();
+            row.Children.Add(new TextBlock
+            {
+                Text = label,
+                Foreground = subtitleBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var capturedAction = action;
+            var btn = new Button
+            {
+                Content = _settings.GetShortcut(action),
+                Style = pillStyle,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                MinWidth = 76
+            };
+            btn.Click += (_, _) =>
+            {
+                if (_capturingButton is not null && _capturingAction is not null)
+                    _capturingButton.Content = _settings.GetShortcut(_capturingAction);
+                _capturingAction = capturedAction;
+                _capturingButton = btn;
+                btn.Content = "请按键...";
+                btn.Focus(FocusState.Programmatic);
+            };
+            btn.KeyDown += (_, args) =>
+            {
+                if (_capturingAction != capturedAction) return;
+                args.Handled = true;
+                if (args.Key == VirtualKey.Escape)
+                {
+                    btn.Content = _settings.GetShortcut(capturedAction);
+                    _capturingAction = null;
+                    _capturingButton = null;
+                    return;
+                }
+                var keyStr = KeyToDisplayName(args.Key);
+                if (string.IsNullOrEmpty(keyStr)) return;
+                _settings.SetShortcut(capturedAction, keyStr);
+                btn.Content = keyStr;
+                _capturingAction = null;
+                _capturingButton = null;
+                ToastRequested?.Invoke($"已将「{label}」设为 {keyStr}");
+            };
+
+            row.Children.Add(btn);
+            ShortcutsListPanel.Children.Add(row);
+        }
+    }
+
+    private static string KeyToDisplayName(VirtualKey key) => key switch
+    {
+        (VirtualKey)219 => "[",
+        (VirtualKey)221 => "]",
+        VirtualKey.Space => "Space",
+        VirtualKey.Left => "Left",
+        VirtualKey.Right => "Right",
+        VirtualKey.Up => "Up",
+        VirtualKey.Down => "Down",
+        >= VirtualKey.A and <= VirtualKey.Z => key.ToString(),
+        >= VirtualKey.Number0 and <= VirtualKey.Number9 => ((char)('0' + (key - VirtualKey.Number0))).ToString(),
+        >= VirtualKey.F1 and <= VirtualKey.F12 => key.ToString(),
+        _ => ""
+    };
+
+    private void OnResetShortcutsClicked(object sender, RoutedEventArgs e)
+    {
+        _settings?.ResetShortcuts();
+        RebuildShortcutsList();
+        ToastRequested?.Invoke("快捷键已恢复默认");
+    }
 
     private void OnBossKeyLostFocus(object sender, RoutedEventArgs e)
     {

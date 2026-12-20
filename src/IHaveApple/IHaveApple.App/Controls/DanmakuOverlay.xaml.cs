@@ -8,16 +8,26 @@ using Microsoft.UI.Xaml.Media;
 
 namespace IHaveApple.Controls;
 
+/// <summary>
+/// GPU 硬件合成弹幕层：
+/// - 支持播放倍速实时同步（0.75x ~ 2.0x 及长按 2x 快进零跳变抖动）；
+/// - 双层深色柔和阴影文字池，确保天空/白墙等亮场景清晰可读；
+/// - 支持设置页动态调整透明度、密度、显示区域与文本表情过滤。
+/// </summary>
 public sealed partial class DanmakuOverlay : UserControl
 {
+    private readonly record struct PooledSlot(TextBlock Shadow, TextBlock Main);
+
     private readonly DanmakuLayoutEngine _engine = new();
-    private readonly List<TextBlock> _pool = new(DanmakuLayoutEngine.MaxOnScreen);
+    private readonly List<PooledSlot> _pool = new(DanmakuLayoutEngine.MaxOnScreen);
     private readonly List<ActiveDanmaku> _active = new(DanmakuLayoutEngine.MaxOnScreen);
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     private double _clockMs;
     private double _lastPosMs = -1;
     private long _lastTickMs;
+    private double _playbackSpeed = 1.0;
+    private double _opacity = 0.84;
     private bool _isPlaying;
     private bool _isEnabled = true;
     private bool _hooked;
@@ -34,21 +44,49 @@ public sealed partial class DanmakuOverlay : UserControl
     {
         var font = Application.Current.Resources["UiMediumFont"] as FontFamily;
         var brush = Application.Current.Resources["SubtitleBrush"] as Brush ?? new SolidColorBrush(Colors.White);
+        var shadowBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(185, 0, 0, 0));
 
         for (var i = 0; i < DanmakuLayoutEngine.MaxOnScreen; i++)
         {
-            var tb = new TextBlock
+            var shadow = new TextBlock
+            {
+                FontFamily = font,
+                FontSize = 14,
+                Foreground = shadowBrush,
+                Opacity = _opacity * 0.85,
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false
+            };
+            var main = new TextBlock
             {
                 FontFamily = font,
                 FontSize = 14,
                 Foreground = brush,
-                Opacity = 0.84,
+                Opacity = _opacity,
                 Visibility = Visibility.Collapsed,
                 IsHitTestVisible = false
             };
-            _pool.Add(tb);
-            DanmakuCanvas.Children.Add(tb);
+            _pool.Add(new PooledSlot(shadow, main));
+            DanmakuCanvas.Children.Add(shadow);
+            DanmakuCanvas.Children.Add(main);
         }
+    }
+
+    public void ApplyStyle(double opacity, string density, string area, bool filterEmojiTags)
+    {
+        _opacity = Math.Clamp(opacity, 0.35, 1.0);
+        foreach (var slot in _pool)
+        {
+            slot.Main.Opacity = _opacity;
+            slot.Shadow.Opacity = _opacity * 0.85;
+        }
+        _engine.Configure(density, area, filterEmojiTags);
+        RenderFrame();
+    }
+
+    public void SetPlaybackSpeed(double speed)
+    {
+        _playbackSpeed = Math.Clamp(speed, 0.25, 4.0);
     }
 
     public void SetEnabled(bool enabled)
@@ -78,14 +116,18 @@ public sealed partial class DanmakuOverlay : UserControl
     public void Clear()
     {
         _engine.SetItems([]);
-        foreach (var tb in _pool) tb.Visibility = Visibility.Collapsed;
+        foreach (var slot in _pool)
+        {
+            slot.Shadow.Visibility = Visibility.Collapsed;
+            slot.Main.Visibility = Visibility.Collapsed;
+        }
         UpdateRenderingHook();
     }
 
     public void SyncPosition(double positionSeconds)
     {
         var posMs = Math.Max(0, positionSeconds) * 1000.0;
-        if (_lastPosMs < 0 || Math.Abs(posMs - _lastPosMs) > 450)
+        if (_lastPosMs < 0 || Math.Abs(posMs - _lastPosMs) > 600)
         {
             _clockMs = posMs;
         }
@@ -96,7 +138,11 @@ public sealed partial class DanmakuOverlay : UserControl
     {
         if (e.NewSize.Width <= 0 || e.NewSize.Height <= 0) return;
         _engine.UpdateViewport(e.NewSize.Width, e.NewSize.Height);
-        foreach (var tb in _pool) tb.FontSize = _engine.FontSize;
+        foreach (var slot in _pool)
+        {
+            slot.Shadow.FontSize = _engine.FontSize;
+            slot.Main.FontSize = _engine.FontSize;
+        }
         RenderFrame();
     }
 
@@ -131,7 +177,7 @@ public sealed partial class DanmakuOverlay : UserControl
         _lastTickMs = now;
         if (_isPlaying && dt > 0)
         {
-            _clockMs += Math.Min(dt, 200);
+            _clockMs += Math.Min(dt, 200) * _playbackSpeed;
         }
         RenderFrame();
     }
@@ -140,8 +186,14 @@ public sealed partial class DanmakuOverlay : UserControl
     {
         if (!_isEnabled || _engine.ItemCount == 0)
         {
-            foreach (var tb in _pool)
-                if (tb.Visibility == Visibility.Visible) tb.Visibility = Visibility.Collapsed;
+            foreach (var slot in _pool)
+            {
+                if (slot.Main.Visibility == Visibility.Visible)
+                {
+                    slot.Shadow.Visibility = Visibility.Collapsed;
+                    slot.Main.Visibility = Visibility.Collapsed;
+                }
+            }
             return;
         }
 
@@ -149,16 +201,29 @@ public sealed partial class DanmakuOverlay : UserControl
         for (var i = 0; i < _active.Count; i++)
         {
             var item = _active[i];
-            var tb = _pool[i];
-            if (tb.Text != item.Text) tb.Text = item.Text;
-            Canvas.SetLeft(tb, item.X);
-            Canvas.SetTop(tb, item.Y);
-            if (tb.Visibility != Visibility.Visible) tb.Visibility = Visibility.Visible;
+            var slot = _pool[i];
+            if (slot.Main.Text != item.Text)
+            {
+                slot.Shadow.Text = item.Text;
+                slot.Main.Text = item.Text;
+            }
+            Canvas.SetLeft(slot.Shadow, item.X + 1.2);
+            Canvas.SetTop(slot.Shadow, item.Y + 1.2);
+            Canvas.SetLeft(slot.Main, item.X);
+            Canvas.SetTop(slot.Main, item.Y);
+            if (slot.Main.Visibility != Visibility.Visible)
+            {
+                slot.Shadow.Visibility = Visibility.Visible;
+                slot.Main.Visibility = Visibility.Visible;
+            }
         }
         for (var i = _active.Count; i < _pool.Count; i++)
         {
-            if (_pool[i].Visibility != Visibility.Collapsed)
-                _pool[i].Visibility = Visibility.Collapsed;
+            if (_pool[i].Main.Visibility != Visibility.Collapsed)
+            {
+                _pool[i].Shadow.Visibility = Visibility.Collapsed;
+                _pool[i].Main.Visibility = Visibility.Collapsed;
+            }
         }
     }
 }

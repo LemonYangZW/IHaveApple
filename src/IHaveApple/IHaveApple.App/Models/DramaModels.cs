@@ -258,3 +258,77 @@ public sealed class FavoriteEntry
     public string Description { get; set; } = "";
     public string CoverUrl { get; set; } = "";
 }
+
+public sealed class SuggestionItem
+{
+    [JsonPropertyName("text")]
+    public string Text { get; set; } = "";
+
+    [JsonPropertyName("keyword")]
+    public string Keyword { get; set; } = "";
+
+    public string DisplayText => !string.IsNullOrWhiteSpace(Text) ? Text : Keyword;
+}
+
+public sealed class HotItem
+{
+    [JsonPropertyName("position")]
+    public int Position { get; set; }
+
+    [JsonPropertyName("series_id")]
+    public string SeriesId { get; set; } = "";
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = "";
+
+    [JsonPropertyName("cover_url")]
+    public string CoverUrl { get; set; } = "";
+
+    [JsonPropertyName("episode_count")]
+    public int EpisodeCount { get; set; }
+
+    [JsonPropertyName("search_score")]
+    public string SearchScore { get; set; } = "";
+
+    [JsonPropertyName("heat")]
+    public string Heat { get; set; } = "";
+
+    [JsonPropertyName("tag")]
+    public string Tag { get; set; } = "";
+}
+
+public sealed class HotBoard
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = "";
+
+    [JsonPropertyName("items")]
+    public List<HotItem> Items { get; set; } = [];
+}
+
+public sealed class HotSearchResponse
+{
+    [JsonPropertyName("guesses")]
+    public List<HotItem> Guesses { get; set; } = [];
+
+    [JsonPropertyName("boards")]
+    public List<HotBoard> Boards { get; set; } = [];
+}
+
+public sealed class SeasonItem
+{
+    [JsonPropertyName("series_id")]
+    public string SeriesId { get; set; } = "";
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = "";
+
+    [JsonPropertyName("index")]
+    public int Index { get; set; }
+
+    [JsonPropertyName("cover_url")]
+    public string CoverUrl { get; set; } = "";
+
+    [JsonPropertyName("episode_count")]
+    public int EpisodeCount { get; set; }
+}

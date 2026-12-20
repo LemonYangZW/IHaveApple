@@ -370,7 +370,8 @@ public sealed class MpvPlayerService : IDisposable
                     if (!_firstFrameSignaled)
                     {
                         _firstFrameSignaled = true;
-                        Dispatch(() => FirstFrameReady?.Invoke());
+                        var gen = Interlocked.Read(ref _loadGeneration);
+                        DispatchForGen(gen, () => FirstFrameReady?.Invoke());
                     }
                     break;
 
@@ -378,15 +379,16 @@ public sealed class MpvPlayerService : IDisposable
                     if (ev.Data != IntPtr.Zero)
                     {
                         var ef = Marshal.PtrToStructure<LibMpvNative.MpvEndFileData>(ev.Data);
+                        var gen = Interlocked.Read(ref _loadGeneration);
                         if (ef.Reason == LibMpvNative.MpvEndFileReasonEof)
                         {
-                            Dispatch(() => Ended?.Invoke());
+                            DispatchForGen(gen, () => Ended?.Invoke());
                         }
                         else if (ef.Reason == LibMpvNative.MpvEndFileReasonError)
                         {
                             var msg = LibMpvNative.ErrorString(ef.Error);
                             AppLogger.Warn($"[mpv] end-file error: {msg}");
-                            Dispatch(() => ErrorOccurred?.Invoke(msg));
+                            DispatchForGen(gen, () => ErrorOccurred?.Invoke(msg));
                         }
                     }
                     break;
@@ -416,7 +418,8 @@ public sealed class MpvPlayerService : IDisposable
                 if (!double.IsNaN(pos) && Math.Abs(pos - Position) >= 0.05)
                 {
                     Position = pos;
-                    Dispatch(() => PositionChanged?.Invoke(pos));
+                    var gen = Interlocked.Read(ref _loadGeneration);
+                    DispatchForGen(gen, () => PositionChanged?.Invoke(pos));
                 }
                 break;
 
@@ -487,6 +490,16 @@ public sealed class MpvPlayerService : IDisposable
         _dispatcher?.TryEnqueue(() =>
         {
             if (!_disposed) action();
+        });
+    }
+
+    private void DispatchForGen(long expectedGen, Action action)
+    {
+        if (_disposed) return;
+        _dispatcher?.TryEnqueue(() =>
+        {
+            if (!_disposed && Interlocked.Read(ref _loadGeneration) == expectedGen)
+                action();
         });
     }
 

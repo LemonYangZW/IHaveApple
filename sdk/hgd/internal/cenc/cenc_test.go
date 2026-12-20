@@ -6,6 +6,8 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 	"encoding/hex"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -190,5 +192,78 @@ func TestDecryptBytes_FragmentedMoofCENC(t *testing.T) {
 	got := fmp4[len(fmp4)-len(plain):]
 	if !bytes.Equal(got, plain) {
 		t.Fatalf("fMP4 decrypted mismatch: got=%q want=%q", got, plain)
+	}
+}
+
+func TestDecryptFile_StreamingInPlaceMatchesBytes(t *testing.T) {
+	keyHex := "102030405060708090a0b0c0d0e0f001"
+	key, _ := hex.DecodeString(keyHex)
+	iv := []byte{5, 4, 3, 2, 1, 0, 9, 8}
+
+	plain := []byte("CLEAR01234" + "STREAMING_INPLACE_DECRYPT_SAMPLE_DATA_OK_999999")
+	enc := append([]byte(nil), plain...)
+	var iv16 [16]byte
+	copy(iv16[:], iv)
+	blk, _ := aes.NewCipher(key)
+	cipher.NewCTR(blk, iv16[:]).XORKeyStream(enc[10:], enc[10:])
+
+	frma := makeBox("frma", []byte("hvc1"))
+	tencBody := make([]byte, 20)
+	tencBody[3] = 8
+	sinf := makeBox("sinf", append(frma, makeBox("schi", makeFullBox("tenc", 0, 0, tencBody))...))
+	encv := makeBox("encv", append(make([]byte, 78), sinf...))
+	stsdP := make([]byte, 4+len(encv))
+	binary.BigEndian.PutUint32(stsdP[0:4], 1)
+	copy(stsdP[4:], encv)
+	stsd := makeFullBox("stsd", 0, 0, stsdP)
+
+	stszP := make([]byte, 12)
+	binary.BigEndian.PutUint32(stszP[4:8], 1)
+	binary.BigEndian.PutUint32(stszP[8:12], uint32(len(enc)))
+	stsz := makeFullBox("stsz", 0, 0, stszP)
+
+	stscP := make([]byte, 16)
+	binary.BigEndian.PutUint32(stscP[0:4], 1)
+	binary.BigEndian.PutUint32(stscP[4:8], 1)
+	binary.BigEndian.PutUint32(stscP[8:12], 1)
+	binary.BigEndian.PutUint32(stscP[12:16], 1)
+	stsc := makeFullBox("stsc", 0, 0, stscP)
+
+	var sencB bytes.Buffer
+	_ = binary.Write(&sencB, binary.BigEndian, uint32(1))
+	sencB.Write(iv)
+	_ = binary.Write(&sencB, binary.BigEndian, uint16(1))
+	_ = binary.Write(&sencB, binary.BigEndian, uint16(10))
+	_ = binary.Write(&sencB, binary.BigEndian, uint32(len(enc)-10))
+	senc := makeFullBox("senc", 0, 0x02, sencB.Bytes())
+
+	stcoP := make([]byte, 8)
+	binary.BigEndian.PutUint32(stcoP[0:4], 1)
+	stco := makeFullBox("stco", 0, 0, stcoP)
+
+	tkhdP := make([]byte, 16)
+	binary.BigEndian.PutUint32(tkhdP[8:12], 1)
+	moov := makeBox("moov", makeBox("trak", append(makeFullBox("tkhd", 0, 0, tkhdP), makeBox("mdia", makeBox("minf", makeBox("stbl", bytes.Join([][]byte{stsd, stsz, stsc, stco, senc}, nil))))...)))
+	stcoIdx := bytes.Index(moov, []byte("stco"))
+	binary.BigEndian.PutUint32(moov[stcoIdx+12:stcoIdx+16], uint32(len(moov)+8))
+
+	mp4 := append(moov, makeBox("mdat", enc)...)
+	filePath := filepath.Join(t.TempDir(), "stream_test.mp4")
+	if err := os.WriteFile(filePath, mp4, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := DecryptFile(filePath, keyHex); err != nil {
+		t.Fatalf("DecryptFile streaming failed: %v", err)
+	}
+	out, err := os.ReadFile(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out[len(out)-len(plain):]
+	if !bytes.Equal(got, plain) {
+		t.Fatalf("streaming decrypted mismatch:\n got: %q\nwant: %q", got, plain)
+	}
+	if !bytes.Contains(out, []byte("hvc1")) || bytes.Contains(out, []byte("sinf")) || bytes.Contains(out, []byte("senc")) {
+		t.Fatalf("expected streaming patch to rewrite encv->hvc1 and neutralize sinf/senc")
 	}
 }

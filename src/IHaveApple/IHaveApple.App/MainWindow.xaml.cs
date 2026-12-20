@@ -71,8 +71,11 @@ public sealed partial class MainWindow : Window
     private bool _waitingForNetworkRecovery;
     private double _pendingResumePos;
     private bool _pendingPreloadAfterFirstFrame;
+    private SeasonItem? _nextSeason;
     private readonly DispatcherTimer _stallWatchdog = new() { Interval = TimeSpan.FromSeconds(12) };
     private readonly DispatcherTimer _loadingDelayTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer _volumeSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly DispatcherTimer _boundsSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private string _pendingLoadingMsg = "";
 
     // 交互手势：拖拽画卷 & 长按 2x
@@ -130,10 +133,20 @@ public sealed partial class MainWindow : Window
         _native = new WindowNativeServices(_hwnd);
         _native.SetAspect(DesignAspect);
 
-        // 初始尺寸：按当前显示器工作区与真实 DPI 自动居中计算（适配 1366x768 笔记本到 4K 大屏）
+        // 初始尺寸：优先恢复上次记住的位置与尺寸，并经离屏自救钳位到当前工作区；首次启动自动居中
         var work = _native.GetCurrentMonitorWorkArea();
         var scale = _native.GetDpiScale();
-        var initRect = AdaptiveLayoutMath.ComputeInitialWindowRect(work, scale, DesignAspect);
+        var p = _settings.Prefs;
+        IntRect initRect;
+        if (p.WindowW is > 200 && p.WindowH is > 150 && p.WindowX.HasValue && p.WindowY.HasValue)
+        {
+            var saved = new IntRect(p.WindowX.Value, p.WindowY.Value, p.WindowX.Value + p.WindowW.Value, p.WindowY.Value + p.WindowH.Value);
+            initRect = AdaptiveLayoutMath.ClampToWorkArea(saved, work, DesignAspect, scale);
+        }
+        else
+        {
+            initRect = AdaptiveLayoutMath.ComputeInitialWindowRect(work, scale, DesignAspect);
+        }
         _appWindow.MoveAndResize(new RectInt32(initRect.Left, initRect.Top, initRect.Width, initRect.Height));
 
         _appWindow.Closing += OnAppWindowClosing;
@@ -170,7 +183,7 @@ public sealed partial class MainWindow : Window
         RebuildChannelTabs();
 
         LibraryOverlay.Bind(_api, _settings);
-        SettingsOverlay.Bind(_settings, _api, _updater);
+        SettingsOverlay.Bind(_settings, _api, _updater, _hwnd);
     }
 
     private void BindEvents()
@@ -210,6 +223,7 @@ public sealed partial class MainWindow : Window
 
         // 子面板事件
         EpisodeSheet.EpisodePicked += ep => _ = GoToEpisodeAsync(ep);
+        EpisodeSheet.BatchCacheRequested += () => _ = StartBatchOfflineCacheAsync();
         EpisodeSheet.CloseRequested += CloseEpisodeSheet;
 
         LibraryOverlay.DramaSelected += (drama, resume) =>
@@ -242,6 +256,7 @@ public sealed partial class MainWindow : Window
                 _fastForwardActive = true;
                 _savedSpeedBeforeFf = _settings.Prefs.Speed;
                 _player.SetSpeed(2.0);
+                DanmakuLayer.SetPlaybackSpeed(2.0);
                 FastForwardPill.Visibility = Visibility.Visible;
             }
         };
@@ -262,6 +277,16 @@ public sealed partial class MainWindow : Window
             _loadingDelayTimer.Stop();
             LoadingText.Text = _pendingLoadingMsg;
             LoadingBadge.Visibility = Visibility.Visible;
+        };
+        _volumeSaveTimer.Tick += (_, _) =>
+        {
+            _volumeSaveTimer.Stop();
+            _settings.Save();
+        };
+        _boundsSaveTimer.Tick += (_, _) =>
+        {
+            _boundsSaveTimer.Stop();
+            PersistCurrentWindowBounds();
         };
 
         // 监听 Windows 网络状态变化：断网提示但不打断本地缓存播放，恢复瞬间自动续播并续预载
@@ -363,8 +388,10 @@ public sealed partial class MainWindow : Window
         _dramaMode = enterFullSeries;
         _heldAtEnd = false;
         _prefetchCheckedEp = -1;
+        _nextSeason = null;
         CloseEpisodeSheet();
         EndScreenOverlay.Visibility = Visibility.Collapsed;
+        ErrorOverlay.Visibility = Visibility.Collapsed;
 
         UpdateDramaChromeUi();
         if (!_api.IsEpisodeCachedLocally(drama.Id, 0))
@@ -418,6 +445,7 @@ public sealed partial class MainWindow : Window
         var ct = _playCts.Token;
 
         _stallWatchdog.Stop();
+        ErrorOverlay.Visibility = Visibility.Collapsed;
         _pendingSeekTarget = startPosition > 0.25 ? startPosition : null;
         _seekLockDeadlineMs = startPosition > 0.25 ? Environment.TickCount64 + 3000 : 0;
         // 已在本地缓存的剧集零加载提示秒开；未缓存的延迟 250ms 再出轻提示
@@ -567,6 +595,7 @@ public sealed partial class MainWindow : Window
         _waitingForNetworkRecovery = false;
         _stallWatchdog.Stop();
         HideLoading();
+        ErrorOverlay.Visibility = Visibility.Collapsed;
         PausedCenterBadge.Visibility = Visibility.Collapsed;
         ResetIdleTimer();
 
@@ -717,7 +746,10 @@ public sealed partial class MainWindow : Window
             });
             return;
         }
-        ShowToast($"播放失败：{msg}");
+        HideLoading();
+        ErrorReasonText.Text = string.IsNullOrWhiteSpace(msg) ? "网络波动或片源临时不可用" : msg;
+        ErrorOverlay.Visibility = Visibility.Visible;
+        FadeChrome(visible: true);
     }
 
     private void OnVideoSizeChanged(int vw, int vh)
@@ -737,8 +769,10 @@ public sealed partial class MainWindow : Window
         if (_currentDrama is null) return;
         if (_currentEpIndex + 1 >= _currentDrama.EpisodeCount)
         {
+            NextSeasonBtn.Visibility = Visibility.Collapsed;
             EndScreenOverlay.Visibility = Visibility.Visible;
             FadeChrome(visible: true);
+            _ = ProbeNextSeasonAsync(_currentDrama.Id);
             return;
         }
         if (_settings.Prefs.AutoNext || _heldAtEnd)
@@ -803,6 +837,7 @@ public sealed partial class MainWindow : Window
             _fastForwardActive = false;
             FastForwardPill.Visibility = Visibility.Collapsed;
             _player.SetSpeed(_savedSpeedBeforeFf);
+            DanmakuLayer.SetPlaybackSpeed(_savedSpeedBeforeFf);
             return;
         }
 
@@ -835,6 +870,7 @@ public sealed partial class MainWindow : Window
             _fastForwardActive = false;
             FastForwardPill.Visibility = Visibility.Collapsed;
             _player.SetSpeed(_savedSpeedBeforeFf);
+            DanmakuLayer.SetPlaybackSpeed(_savedSpeedBeforeFf);
         }
         AnimateReelBack();
     }
@@ -1054,6 +1090,12 @@ public sealed partial class MainWindow : Window
 
     private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
+        if ((args.DidPositionChange || args.DidSizeChange) && !_immersive && !_fitHeightMode)
+        {
+            _boundsSaveTimer.Stop();
+            _boundsSaveTimer.Start();
+        }
+
         if (args.DidPresenterChange && _appWindow.Presenter is OverlappedPresenter p)
         {
             var minimized = p.State == OverlappedPresenterState.Minimized;
@@ -1073,12 +1115,15 @@ public sealed partial class MainWindow : Window
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {
         SaveCurrentProgress();
+        PersistCurrentWindowBounds();
         NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
         _playCts?.Cancel();
         _idleTimer.Stop();
         _saveTimer.Stop();
         _stallWatchdog.Stop();
         _loadingDelayTimer.Stop();
+        _volumeSaveTimer.Stop();
+        _boundsSaveTimer.Stop();
         _player.Dispose();
         _smtc.Dispose();
         _native.Dispose();
@@ -1092,6 +1137,8 @@ public sealed partial class MainWindow : Window
         _player.SetQualityPreset(MpvPlayerService.ParsePreset(p.VideoPreset));
         _player.SetVolume(p.Volume);
         _player.SetSpeed(p.Speed);
+        DanmakuLayer.SetPlaybackSpeed(p.Speed);
+        DanmakuLayer.ApplyStyle(p.DanmakuOpacity, p.DanmakuDensity, p.DanmakuArea, p.DanmakuFilterEmojiTags);
         VolumeSlider.Value = Math.Round(p.Volume * 100);
         VolumeLabel.Text = $"音量 {Math.Round(p.Volume * 100)}%";
         SpeedBtn.Content = $"{p.Speed:0.##}×";
@@ -1364,6 +1411,8 @@ public sealed partial class MainWindow : Window
 
     private void FadeChrome(bool visible)
     {
+        // 控件隐藏时同步隐藏视频区光标，提供纯粹放映厅沉浸感
+        _native.SetCursorHidden(!visible && !LibraryOverlay.IsOpen && !SettingsOverlay.IsOpen && !EpisodeSheet.IsOpen);
         var target = visible ? 1.0 : 0.0;
         if (Math.Abs(ChromeOverlay.Opacity - target) < 0.01) return;
         AnimateOpacity(ChromeOverlay, target, WindowNativeServices.SystemReducedMotion() ? 0 : 180);
@@ -1417,6 +1466,7 @@ public sealed partial class MainWindow : Window
         _settings.Prefs.Speed = speed;
         _settings.Save();
         _player.SetSpeed(speed);
+        DanmakuLayer.SetPlaybackSpeed(speed);
         SpeedBtn.Content = $"{speed:0.##}×";
         ShowToast($"倍速 {speed:0.##}×");
     }
@@ -1448,7 +1498,8 @@ public sealed partial class MainWindow : Window
             SaveCurrentProgress();
         }
         var frac = SeekSlider.Maximum > 0 ? _player.Position / SeekSlider.Maximum : 0;
-        EpisodeSheet.Open(_currentDrama.EpisodeCount, _currentEpIndex, frac);
+        var cachedSet = _api.GetCachedEpisodeIndices(_currentDrama.Id);
+        EpisodeSheet.Open(_currentDrama.EpisodeCount, _currentEpIndex, frac, cachedSet);
         ControlsBarGrid.Background = (Brush)Application.Current.Resources["ScrimDeepBrush"];
         UpdateDramaChromeUi();
         FadeChrome(visible: true);
@@ -1585,28 +1636,50 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        switch (e.Key)
+        if (e.Key == VirtualKey.Escape)
         {
-            case VirtualKey.Space: TogglePlayPause(); e.Handled = true; break;
-            case VirtualKey.Left: _ = SeekSmartAsync(_player.Position - 5); e.Handled = true; break;
-            case VirtualKey.Right: _ = SeekSmartAsync(_player.Position + 5); e.Handled = true; break;
-            case VirtualKey.Up: StepEpisodeOrDrama(-1); e.Handled = true; break;
-            case VirtualKey.Down: StepEpisodeOrDrama(1); e.Handled = true; break;
-            case VirtualKey.E: OnToggleEpisodesClicked(this, new RoutedEventArgs()); e.Handled = true; break;
-            case VirtualKey.F: SetImmersive(!_immersive); e.Handled = true; break;
-            case VirtualKey.M: OnMuteToggleClicked(this, new RoutedEventArgs()); e.Handled = true; break;
-            case VirtualKey.S: OnFavoriteClicked(this, new RoutedEventArgs()); e.Handled = true; break;
-            case VirtualKey.D: OnDanmakuToggleClicked(this, new RoutedEventArgs()); e.Handled = true; break;
-            case (VirtualKey)219: StepSpeed(-1); e.Handled = true; break; // [
-            case (VirtualKey)221: StepSpeed(1); e.Handled = true; break;  // ]
-            case VirtualKey.Escape:
-                if (EpisodeSheet.IsOpen) CloseEpisodeSheet();
-                else if (_dramaMode) { _dramaMode = false; UpdateDramaChromeUi(); }
-                else if (_immersive) SetImmersive(false);
-                e.Handled = true;
-                break;
+            if (EpisodeSheet.IsOpen) CloseEpisodeSheet();
+            else if (_dramaMode) { _dramaMode = false; UpdateDramaChromeUi(); }
+            else if (_immersive) SetImmersive(false);
+            e.Handled = true;
+            return;
         }
+
+        // 支持设置页自定义快捷键动态匹配
+        var pressed = KeyToShortcutToken(e.Key);
+        if (string.IsNullOrEmpty(pressed)) return;
+
+        if (MatchesShortcut("playPause", pressed)) { TogglePlayPause(); e.Handled = true; }
+        else if (MatchesShortcut("seekBack", pressed)) { _ = SeekSmartAsync(_player.Position - 5); e.Handled = true; }
+        else if (MatchesShortcut("seekForward", pressed)) { _ = SeekSmartAsync(_player.Position + 5); e.Handled = true; }
+        else if (MatchesShortcut("prevEpisode", pressed)) { StepEpisodeOrDrama(-1); e.Handled = true; }
+        else if (MatchesShortcut("nextEpisode", pressed)) { StepEpisodeOrDrama(1); e.Handled = true; }
+        else if (MatchesShortcut("episodes", pressed)) { OnToggleEpisodesClicked(this, new RoutedEventArgs()); e.Handled = true; }
+        else if (MatchesShortcut("fullscreen", pressed)) { SetImmersive(!_immersive); e.Handled = true; }
+        else if (MatchesShortcut("mute", pressed)) { OnMuteToggleClicked(this, new RoutedEventArgs()); e.Handled = true; }
+        else if (MatchesShortcut("favorite", pressed)) { OnFavoriteClicked(this, new RoutedEventArgs()); e.Handled = true; }
+        else if (MatchesShortcut("danmaku", pressed)) { OnDanmakuToggleClicked(this, new RoutedEventArgs()); e.Handled = true; }
+        else if (MatchesShortcut("speedDown", pressed)) { StepSpeed(-1); e.Handled = true; }
+        else if (MatchesShortcut("speedUp", pressed)) { StepSpeed(1); e.Handled = true; }
     }
+
+    private bool MatchesShortcut(string action, string pressedToken)
+        => string.Equals(_settings.GetShortcut(action), pressedToken, StringComparison.OrdinalIgnoreCase);
+
+    private static string KeyToShortcutToken(VirtualKey key) => key switch
+    {
+        (VirtualKey)219 => "[",
+        (VirtualKey)221 => "]",
+        VirtualKey.Space => "Space",
+        VirtualKey.Left => "Left",
+        VirtualKey.Right => "Right",
+        VirtualKey.Up => "Up",
+        VirtualKey.Down => "Down",
+        >= VirtualKey.A and <= VirtualKey.Z => key.ToString(),
+        >= VirtualKey.Number0 and <= VirtualKey.Number9 => ((char)('0' + (key - VirtualKey.Number0))).ToString(),
+        >= VirtualKey.F1 and <= VirtualKey.F12 => key.ToString(),
+        _ => ""
+    };
 
     private async Task SeekSmartAsync(double targetSeconds)
     {
@@ -1718,6 +1791,136 @@ public sealed partial class MainWindow : Window
         _player.SetVolume(norm);
         VolumeLabel.Text = $"音量 {Math.Round(e.NewValue)}%";
         VolumeBtn.Content = _muted ? "\uE74F" : "\uE767";
+        _volumeSaveTimer.Stop();
+        _volumeSaveTimer.Start();
+    }
+
+    private void OnSeekPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (SeekSlider.ActualWidth <= 10 || SeekSlider.Maximum <= 0) return;
+        var pt = e.GetCurrentPoint(SeekSlider).Position;
+        var frac = Math.Clamp(pt.X / SeekSlider.ActualWidth, 0, 1);
+        var hoverSec = frac * SeekSlider.Maximum;
+        SeekPreviewText.Text = FormatTime(hoverSec);
+        var left = Math.Clamp(pt.X - 24, 0, Math.Max(0, SeekSlider.ActualWidth - 52));
+        SeekPreviewPill.Margin = new Thickness(left, -28, 0, 0);
+        SeekPreviewPill.Visibility = Visibility.Visible;
+    }
+
+    private void OnSeekPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        SeekPreviewPill.Visibility = Visibility.Collapsed;
+    }
+
+    private void PersistCurrentWindowBounds()
+    {
+        if (_immersive || _fitHeightMode || _appWindow is null) return;
+        if (_appWindow.Presenter is OverlappedPresenter p && p.State != OverlappedPresenterState.Restored)
+            return;
+        var pos = _appWindow.Position;
+        var sz = _appWindow.Size;
+        if (sz.Width < 200 || sz.Height < 150) return;
+        if (_settings.Prefs.WindowX == pos.X && _settings.Prefs.WindowY == pos.Y &&
+            _settings.Prefs.WindowW == sz.Width && _settings.Prefs.WindowH == sz.Height)
+            return;
+        _settings.Prefs.WindowX = pos.X;
+        _settings.Prefs.WindowY = pos.Y;
+        _settings.Prefs.WindowW = sz.Width;
+        _settings.Prefs.WindowH = sz.Height;
+        _settings.Save();
+    }
+
+    private async Task ProbeNextSeasonAsync(string seriesId)
+    {
+        var seasons = await _api.GetSeasonsAsync(seriesId);
+        if (seasons.Count < 2 || _currentDrama?.Id != seriesId) return;
+        var ordered = seasons.OrderBy(s => s.Index).ToList();
+        var idx = ordered.FindIndex(s => s.SeriesId == seriesId);
+        if (idx >= 0 && idx + 1 < ordered.Count)
+        {
+            _nextSeason = ordered[idx + 1];
+            NextSeasonBtn.Content = string.IsNullOrWhiteSpace(_nextSeason.Title)
+                ? $"继续看第 {_nextSeason.Index} 季"
+                : $"继续看第 {_nextSeason.Index} 季：{_nextSeason.Title}";
+            NextSeasonBtn.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void OnNextSeasonClicked(object sender, RoutedEventArgs e)
+    {
+        if (_nextSeason is null) return;
+        var next = new DramaItem
+        {
+            Id = _nextSeason.SeriesId,
+            Title = _nextSeason.Title,
+            EpisodeCount = _nextSeason.EpisodeCount,
+            CoverUrl = _nextSeason.CoverUrl
+        };
+        _ = OpenDramaAsync(next, enterFullSeries: true);
+    }
+
+    private async Task StartBatchOfflineCacheAsync()
+    {
+        if (_currentDrama is null) return;
+        var dramaId = _currentDrama.Id;
+        EpisodeSheet.SetBatchCacheStatus("准备缓存...", busy: true);
+        ShowToast("开始离线缓存后续 20 集（断点续传）");
+        try
+        {
+            var prog = new Progress<(int Done, int Total)>(p =>
+            {
+                EpisodeSheet.SetBatchCacheStatus($"缓存 {p.Done}/{p.Total}", busy: true);
+                if (_currentDrama?.Id == dramaId)
+                    EpisodeSheet.UpdateCachedIndices(_api.GetCachedEpisodeIndices(dramaId));
+            });
+            var (done, total) = await _api.CacheBatchEpisodesAsync(dramaId, _currentEpIndex, 20, prog);
+            EpisodeSheet.SetBatchCacheStatus(null, busy: false);
+            if (_currentDrama?.Id == dramaId)
+                EpisodeSheet.UpdateCachedIndices(_api.GetCachedEpisodeIndices(dramaId));
+            ShowToast($"离线缓存完成：已就绪 {done}/{total} 集，断网可秒播");
+        }
+        catch (OperationCanceledException)
+        {
+            EpisodeSheet.SetBatchCacheStatus(null, busy: false);
+        }
+        catch (Exception ex)
+        {
+            EpisodeSheet.SetBatchCacheStatus(null, busy: false);
+            ShowToast($"离线缓存中断：{ex.Message}");
+        }
+    }
+
+    private void OnErrorRetryClicked(object sender, RoutedEventArgs e)
+    {
+        _errorRetryCount = 0;
+        ErrorOverlay.Visibility = Visibility.Collapsed;
+        if (_currentDrama is not null)
+            _ = PlayEpisodeAsync(_currentEpIndex, _player.Position);
+    }
+
+    private void OnErrorFallback720Clicked(object sender, RoutedEventArgs e)
+    {
+        _errorRetryCount = 0;
+        ErrorOverlay.Visibility = Visibility.Collapsed;
+        SetQuality("720P");
+    }
+
+    private async void OnErrorResetDeviceClicked(object sender, RoutedEventArgs e)
+    {
+        ErrorOverlay.Visibility = Visibility.Collapsed;
+        ShowToast("正在重置匿名设备并重连...");
+        try
+        {
+            await _api.ResetDeviceAsync();
+            _errorRetryCount = 0;
+            if (_currentDrama is not null)
+                await PlayEpisodeAsync(_currentEpIndex, _player.Position);
+        }
+        catch (Exception ex)
+        {
+            ErrorReasonText.Text = $"设备重置失败：{ex.Message}";
+            ErrorOverlay.Visibility = Visibility.Visible;
+        }
     }
 
     private void OnToggleFitVideoClicked(object sender, RoutedEventArgs e)

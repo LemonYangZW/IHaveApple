@@ -15,7 +15,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 )
 
 type boxHeader struct {
@@ -50,18 +49,6 @@ type subsample struct {
 type sampleEnc struct {
 	iv         []byte
 	subsamples []subsample
-}
-
-// DecryptFile 就地解密 MP4 文件（keyHex 为 32 位十六进制 AES-128 密钥）。
-func DecryptFile(path string, keyHex string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if err := DecryptBytes(data, keyHex); err != nil {
-		return err
-	}
-	return os.WriteFile(path, data, 0o644)
 }
 
 // DecryptBytes 就地解密 MP4 字节切片（带 panic 隔离，损坏流绝不导致守护进程崩溃）。

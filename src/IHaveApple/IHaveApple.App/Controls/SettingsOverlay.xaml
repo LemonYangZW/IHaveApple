@@ -45,6 +45,26 @@
                     <ToggleSwitch x:Name="PauseOnMinToggle" Header="最小化时自动暂停" Toggled="OnPrefChanged" />
                     <ToggleSwitch x:Name="TitleCardToggle" Header="切集显示集号字幕卡" Toggled="OnPrefChanged" />
                     <ToggleSwitch x:Name="DanmakuToggle" Header="显示弹幕" Toggled="OnPrefChanged" />
+                    <Grid>
+                        <TextBlock x:Name="DanmakuOpacityLabel" Text="弹幕透明度 84%" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
+                        <Slider x:Name="DanmakuOpacitySlider" HorizontalAlignment="Right" Width="150" Minimum="35" Maximum="100" Value="84" Style="{StaticResource CinemaSliderStyle}" ValueChanged="OnDanmakuOpacityChanged" />
+                    </Grid>
+                    <Grid>
+                        <TextBlock Text="弹幕密度（高赞优先）" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
+                        <ComboBox x:Name="DanmakuDensityCombo" HorizontalAlignment="Right" Width="136" SelectionChanged="OnComboChanged">
+                            <ComboBoxItem Content="精简（最多 4 道）" Tag="low" />
+                            <ComboBoxItem Content="标准（最多 6 道）" Tag="normal" />
+                            <ComboBoxItem Content="密集（最多 8 道）" Tag="high" />
+                        </ComboBox>
+                    </Grid>
+                    <Grid>
+                        <TextBlock Text="弹幕显示区域" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
+                        <ComboBox x:Name="DanmakuAreaCombo" HorizontalAlignment="Right" Width="136" SelectionChanged="OnComboChanged">
+                            <ComboBoxItem Content="画面顶部" Tag="top" />
+                            <ComboBoxItem Content="画面上半屏" Tag="half" />
+                        </ComboBox>
+                    </Grid>
+                    <ToggleSwitch x:Name="DanmakuFilterEmojiToggle" Header="过滤 [捂脸] 等文本表情标签" Toggled="OnPrefChanged" />
                     <ToggleSwitch x:Name="KeepAwakeToggle" Header="播放时阻止息屏与休眠" Toggled="OnPrefChanged" />
 
                     <Grid>
@@ -119,10 +139,20 @@
                     <Grid>
                         <TextBlock x:Name="CacheSizeText" Text="缓存占用：计算中..." VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+                            <Button Content="更换目录" Style="{StaticResource CinemaPillButtonStyle}" Click="OnChangeCacheDirClicked" />
                             <Button Content="清理缓存" Style="{StaticResource CinemaPillButtonStyle}" Click="OnClearCacheClicked" />
                             <Button Content="重置设备" Style="{StaticResource CinemaPillButtonStyle}" Click="OnResetDeviceClicked" />
                         </StackPanel>
                     </Grid>
+                </StackPanel>
+
+                <!-- 自定义快捷键 -->
+                <StackPanel Spacing="10" Background="{StaticResource WingBrush}" Padding="14" CornerRadius="10">
+                    <Grid>
+                        <TextBlock Text="快捷键（点击按钮后按新键绑定）" FontFamily="{StaticResource UiBoldFont}" FontSize="14" Foreground="{StaticResource CrabappleBrush}" VerticalAlignment="Center" />
+                        <Button HorizontalAlignment="Right" Content="恢复默认" Style="{StaticResource CinemaPillButtonStyle}" Click="OnResetShortcutsClicked" />
+                    </Grid>
+                    <StackPanel x:Name="ShortcutsListPanel" Spacing="6" />
                 </StackPanel>
 
                 <!-- 更新与记录 -->

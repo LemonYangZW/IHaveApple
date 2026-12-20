@@ -142,21 +142,61 @@
                        HorizontalAlignment="Center" />
         </StackPanel>
 
-        <!-- 全剧终浮层 -->
+        <!-- 全剧终浮层（多季短剧自动显示「继续看下一季」） -->
         <Grid x:Name="EndScreenOverlay"
               Visibility="Collapsed"
               Background="{StaticResource CurtainScrimBrush}">
-            <StackPanel Spacing="16" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <StackPanel Spacing="14" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="340">
                 <TextBlock Text="全剧终"
                            FontFamily="{StaticResource UiBoldFont}"
                            FontSize="22"
                            Foreground="{StaticResource SubtitleBrush}"
                            HorizontalAlignment="Center" />
-                <Button Content="从第 1 集重看"
+                <Button x:Name="NextSeasonBtn"
+                        Visibility="Collapsed"
+                        Content="继续看下一季"
                         Style="{StaticResource CinemaPrimaryButtonStyle}"
+                        HorizontalAlignment="Center"
+                        Click="OnNextSeasonClicked" />
+                <Button Content="从第 1 集重看"
+                        Style="{StaticResource CinemaPillButtonStyle}"
+                        Padding="18,9"
                         HorizontalAlignment="Center"
                         Click="OnReplayClicked" />
             </StackPanel>
+        </Grid>
+
+        <!-- 播放失败交互自救卡片（3 次自动重连仍失败时显示，永不陷入黑屏死胡同） -->
+        <Grid x:Name="ErrorOverlay"
+              Visibility="Collapsed"
+              Background="{StaticResource CurtainScrimBrush}">
+            <Border Background="{StaticResource WingBrush}"
+                    BorderBrush="{StaticResource LineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Padding="20"
+                    MaxWidth="320"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center">
+                <StackPanel Spacing="12">
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                        <TextBlock Text="&#xE783;" FontFamily="{StaticResource IconFont}" FontSize="18" Foreground="{StaticResource DangerBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="播放受阻" FontFamily="{StaticResource UiBoldFont}" FontSize="16" Foreground="{StaticResource SubtitleBrush}" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <TextBlock x:Name="ErrorReasonText"
+                               Text="网络波动或片源临时不可用"
+                               FontFamily="{StaticResource UiFont}"
+                               FontSize="12"
+                               Foreground="{StaticResource AsideBrush}"
+                               TextWrapping="Wrap"
+                               TextAlignment="Center" />
+                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                        <Button Content="立即重试" Style="{StaticResource CinemaPrimaryButtonStyle}" Click="OnErrorRetryClicked" />
+                        <Button Content="切 720P" Style="{StaticResource CinemaPillButtonStyle}" Click="OnErrorFallback720Clicked" />
+                        <Button Content="重置设备" Style="{StaticResource CinemaPillButtonStyle}" Click="OnErrorResetDeviceClicked" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
         </Grid>
 
         <!-- Layer 3: 自动隐藏悬浮 Chrome（顶栏 + 频道栏 + 底部信息栏 + 播放控制栏） -->
@@ -323,15 +363,35 @@
                             <RowDefinition Height="36" />
                         </Grid.RowDefinitions>
 
-                    <!-- 进度条（松手精准 Seek，handledEventsToo 在 code-behind 注册） -->
-                    <Slider x:Name="SeekSlider"
-                            Grid.Row="0"
-                            Style="{StaticResource CinemaSliderStyle}"
-                            Minimum="0"
-                            Maximum="100"
-                            Value="0"
-                            StepFrequency="0.1"
-                            ValueChanged="OnSeekValueChanged" />
+                    <!-- 进度条 + 悬停精准时间预览气泡 -->
+                    <Grid Grid.Row="0">
+                        <Border x:Name="SeekPreviewPill"
+                                Visibility="Collapsed"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Top"
+                                Margin="0,-28,0,0"
+                                Background="{StaticResource ProsceniumBrush}"
+                                BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="7,2"
+                                IsHitTestVisible="False">
+                            <TextBlock x:Name="SeekPreviewText"
+                                       Text="00:00"
+                                       FontFamily="{StaticResource UiMediumFont}"
+                                       FontSize="11"
+                                       Foreground="{StaticResource SubtitleBrush}" />
+                        </Border>
+                        <Slider x:Name="SeekSlider"
+                                Style="{StaticResource CinemaSliderStyle}"
+                                Minimum="0"
+                                Maximum="100"
+                                Value="0"
+                                StepFrequency="0.1"
+                                PointerMoved="OnSeekPointerMoved"
+                                PointerExited="OnSeekPointerExited"
+                                ValueChanged="OnSeekValueChanged" />
+                    </Grid>
 
                     <!-- 按钮行 -->
                     <Grid Grid.Row="1">

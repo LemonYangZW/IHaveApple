@@ -25,7 +25,7 @@
             </StackPanel>
         </Grid>
 
-        <!-- 搜索框与最近搜索 -->
+        <!-- 搜索框、实时联想与最近/热搜词 -->
         <StackPanel x:Name="SearchHeader" Grid.Row="1" Spacing="8" Margin="0,0,0,12">
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
@@ -39,15 +39,28 @@
                          Foreground="{StaticResource SubtitleBrush}"
                          BorderBrush="{StaticResource LineBrush}"
                          CornerRadius="8"
+                         TextChanged="OnSearchTextChanged"
                          KeyDown="OnSearchKeyDown" />
                 <Button Grid.Column="1"
                         Content="搜索"
                         Style="{StaticResource CinemaPrimaryButtonStyle}"
                         Click="OnSearchSubmitClicked" />
             </Grid>
+            <!-- 实时搜索联想词 -->
+            <ScrollViewer x:Name="SuggestScroller" Visibility="Collapsed" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                <StackPanel x:Name="SuggestPanel" Orientation="Horizontal" Spacing="6" />
+            </ScrollViewer>
+            <!-- 最近搜索 -->
             <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
                 <StackPanel x:Name="RecentChipsPanel" Orientation="Horizontal" Spacing="6" />
             </ScrollViewer>
+            <!-- 猜你想搜 / 热搜词 -->
+            <StackPanel x:Name="HotSearchSection" Visibility="Collapsed" Spacing="6">
+                <TextBlock Text="猜你想搜" FontFamily="{StaticResource UiMediumFont}" FontSize="12" Foreground="{StaticResource AsideBrush}" />
+                <ScrollViewer HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled">
+                    <StackPanel x:Name="HotChipsPanel" Orientation="Horizontal" Spacing="6" />
+                </ScrollViewer>
+            </StackPanel>
         </StackPanel>
 
         <!-- 列表内容（宽屏自适应 2~3 列网格，居中限宽） -->

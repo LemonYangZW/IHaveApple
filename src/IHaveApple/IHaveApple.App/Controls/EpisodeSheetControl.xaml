@@ -41,12 +41,18 @@
                                VerticalAlignment="Bottom"
                                Margin="0,0,0,2" />
                 </StackPanel>
-                <Button HorizontalAlignment="Right"
-                        Style="{StaticResource CinemaIconButtonStyle}"
-                        Content="&#xE711;"
-                        FontSize="12"
-                        ToolTipService.ToolTip="关闭选集 (E)"
-                        Click="OnCloseClicked" />
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button x:Name="BatchCacheBtn"
+                            Content="缓存后 20 集"
+                            Style="{StaticResource CinemaPillButtonStyle}"
+                            ToolTipService.ToolTip="离线出行：后台断点续传缓存接下来 20 集"
+                            Click="OnBatchCacheClicked" />
+                    <Button Style="{StaticResource CinemaIconButtonStyle}"
+                            Content="&#xE711;"
+                            FontSize="12"
+                            ToolTipService.ToolTip="关闭选集 (E)"
+                            Click="OnCloseClicked" />
+                </StackPanel>
             </Grid>
 
             <!-- 胶囊分页栏（每页 30 集） -->

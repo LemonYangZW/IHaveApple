@@ -12,6 +12,7 @@ namespace IHaveApple.Native;
 public sealed class WindowNativeServices : IDisposable
 {
     private const uint WmSizing = 0x0214;
+    private const uint WmSetCursor = 0x0020;
     private const uint WmDpiChanged = 0x02E0;
     private const uint WmDisplayChange = 0x007E;
     private const uint WmHotkey = 0x0312;
@@ -58,6 +59,7 @@ public sealed class WindowNativeServices : IDisposable
     private IntPtr _trayIconHandle;
     private double _aspect = 9.0 / 16.0;
     private int _minLogicalHeight = 462;
+    private bool _cursorHidden;
     private bool _disposed;
 
     public event Action? BossKeyPressed;
@@ -82,6 +84,15 @@ public sealed class WindowNativeServices : IDisposable
             _aspect = aspect;
             (_, _minLogicalHeight) = AspectRatioMath.ComputeMinLogicalSize(aspect);
         }
+    }
+
+    /// <summary>空闲隐藏视频区鼠标光标（通过 WM_SETCURSOR 实现，移出窗口或移动立即恢复，无全局计数泄漏）。</summary>
+    public void SetCursorHidden(bool hidden)
+    {
+        if (_cursorHidden == hidden) return;
+        _cursorHidden = hidden;
+        if (hidden)
+            SetCursor(IntPtr.Zero);
     }
 
     public void ApplyWin11Chrome(bool rounded)
@@ -227,6 +238,15 @@ public sealed class WindowNativeServices : IDisposable
                 mmi.ptMinTrackSize.Y = (int)Math.Round(minH * dpiScale);
                 Marshal.StructureToPtr(mmi, lParam, false);
                 return IntPtr.Zero;
+
+            case WmSetCursor:
+                // 仅客户区（HTCLIENT = 1）隐藏光标，边框缩放手柄照常显示
+                if (_cursorHidden && (lParam.ToInt64() & 0xFFFF) == 1)
+                {
+                    SetCursor(IntPtr.Zero);
+                    return new IntPtr(1);
+                }
+                break;
 
             case WmDpiChanged:
             case WmDisplayChange:
@@ -437,4 +457,7 @@ public sealed class WindowNativeServices : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr hCursor);
 }

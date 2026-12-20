@@ -1,5 +1,6 @@
 using System.Text.Json;
 using IHaveApple.Models;
+using Microsoft.Win32;
 
 namespace IHaveApple.Services;
 
@@ -9,6 +10,10 @@ public sealed class AppPreferences
     public bool AutoNext { get; set; } = true;
     public bool TitleCard { get; set; } = true;
     public bool Danmaku { get; set; } = true;
+    public double DanmakuOpacity { get; set; } = 0.84;        // 0.35 ~ 1.0
+    public string DanmakuDensity { get; set; } = "normal";    // low | normal | high
+    public string DanmakuArea { get; set; } = "top";          // top | half
+    public bool DanmakuFilterEmojiTags { get; set; } = false; // 过滤 [捂脸] 等文本表情
     public bool KeepAwake { get; set; } = true;
     public string Quality { get; set; } = "自动";
     public string VideoPreset { get; set; } = "cinema"; // cinema | ultra | eco
@@ -29,6 +34,12 @@ public sealed class AppPreferences
     public string BossKey { get; set; } = "Alt+`";
     public Dictionary<string, string> Shortcuts { get; set; } = new();
 
+    // 记忆上次摆放的窗口位置与尺寸（物理像素，跨屏拔屏时自动钳位回工作区）
+    public int? WindowX { get; set; }
+    public int? WindowY { get; set; }
+    public int? WindowW { get; set; }
+    public int? WindowH { get; set; }
+
     public string DefinitionParam => Quality == "自动" ? "" : Quality.ToLowerInvariant();
 }
 
@@ -41,15 +52,35 @@ public sealed class PersistedState
 }
 
 /// <summary>
-/// 强类型本地配置与观影记录存储（源生成序列化 + .bak 双备份原子写入，断电/崩溃不丢历史与收藏）。
+/// 强类型本地配置与观影记录存储：
+/// - 源生成 JSON 序列化 + .bak 双备份原子写入（断电不损）
+/// - 脏检查跳过无变化写盘（减少 SSD I/O）
+/// - 首次启动自动从旧版 Qt (v0.1.x) Windows 注册表无损迁移观看历史、收藏夹与搜索词
 /// </summary>
 public sealed class SettingsStore
 {
     public const int MaxHistory = 300;
     public const int MaxSearches = 10;
 
+    public static readonly IReadOnlyDictionary<string, string> DefaultShortcuts = new Dictionary<string, string>
+    {
+        ["playPause"] = "Space",
+        ["seekBack"] = "Left",
+        ["seekForward"] = "Right",
+        ["prevEpisode"] = "Up",
+        ["nextEpisode"] = "Down",
+        ["episodes"] = "E",
+        ["fullscreen"] = "F",
+        ["mute"] = "M",
+        ["favorite"] = "S",
+        ["danmaku"] = "D",
+        ["speedDown"] = "[",
+        ["speedUp"] = "]"
+    };
+
     private readonly string _filePath;
     private readonly string _backupPath;
+    private readonly bool _allowLegacyMigration;
     private readonly object _gate = new();
 
     public PersistedState State { get; private set; } = new();
@@ -59,6 +90,7 @@ public sealed class SettingsStore
     {
         _filePath = customPath ?? GetDefaultSettingsPath();
         _backupPath = _filePath + ".bak";
+        _allowLegacyMigration = customPath is null;
         Load();
     }
 
@@ -79,6 +111,39 @@ public sealed class SettingsStore
     public string EffectiveCacheRoot =>
         !string.IsNullOrWhiteSpace(Prefs.CacheDir) ? Path.GetFullPath(Prefs.CacheDir) : GetDefaultCacheRoot();
 
+    public string GetShortcut(string action)
+    {
+        if (Prefs.Shortcuts.TryGetValue(action, out var custom) && !string.IsNullOrWhiteSpace(custom))
+            return custom;
+        return DefaultShortcuts.TryGetValue(action, out var def) ? def : "";
+    }
+
+    public void SetShortcut(string action, string keyName)
+    {
+        lock (_gate)
+        {
+            if (DefaultShortcuts.TryGetValue(action, out var def) &&
+                string.Equals(def, keyName, StringComparison.OrdinalIgnoreCase))
+            {
+                Prefs.Shortcuts.Remove(action);
+            }
+            else
+            {
+                Prefs.Shortcuts[action] = keyName;
+            }
+        }
+        Save();
+    }
+
+    public void ResetShortcuts()
+    {
+        lock (_gate)
+        {
+            Prefs.Shortcuts.Clear();
+        }
+        Save();
+    }
+
     public void Load()
     {
         lock (_gate)
@@ -93,8 +158,143 @@ public sealed class SettingsStore
                 State = backup;
                 return;
             }
+
             State = new PersistedState();
+            if (_allowLegacyMigration && TryMigrateLegacyQtRegistryLocked())
+            {
+                SaveLocked();
+            }
         }
+    }
+
+    /// <summary>
+    /// 从旧版 v0.1.x (Qt6 QSettings) 注册表 HKCU\Software\IHaveApple\IHaveApple\records 无损迁移历史/收藏/搜索词。
+    /// </summary>
+    private bool TryMigrateLegacyQtRegistryLocked()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\IHaveApple\IHaveApple\records");
+            if (key is null) return false;
+            var progJson = key.GetValue("progressJson") as string;
+            var favJson = key.GetValue("favoritesJson") as string;
+            var searchJson = key.GetValue("searchesJson") as string;
+            return ImportLegacyQtRecordsJsonLocked(progJson, favJson, searchJson);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>解析旧版 Qt JSON 记录（可独立单元测试）。</summary>
+    public bool ImportLegacyQtRecordsJson(string? progressJson, string? favoritesJson, string? searchesJson)
+    {
+        bool migrated;
+        lock (_gate)
+        {
+            migrated = ImportLegacyQtRecordsJsonLocked(progressJson, favoritesJson, searchesJson);
+        }
+        if (migrated) Save();
+        return migrated;
+    }
+
+    private bool ImportLegacyQtRecordsJsonLocked(string? progressJson, string? favoritesJson, string? searchesJson)
+    {
+        var importedAny = false;
+
+        if (!string.IsNullOrWhiteSpace(progressJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(progressJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in doc.RootElement.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind != JsonValueKind.Object) continue;
+                        var v = prop.Value;
+                        var ep = v.TryGetProperty("ep", out var eEl) && eEl.TryGetInt32(out var ei) ? ei : 0;
+                        var pos = v.TryGetProperty("pos", out var pEl) && pEl.TryGetDouble(out var pd) ? pd : 0;
+                        var dur = v.TryGetProperty("dur", out var dEl) && dEl.TryGetDouble(out var dd) ? dd : 0;
+                        var at = v.TryGetProperty("at", out var aEl) && aEl.TryGetInt64(out var al) ? al : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        if (at > 1_000_000_000_000L) at /= 1000; // JS Date.now() 毫秒转秒
+                        var title = v.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "" : "";
+                        var total = v.TryGetProperty("total", out var totEl) && totEl.TryGetInt32(out var ti) ? ti : 0;
+                        var desc = v.TryGetProperty("desc", out var dsEl) ? dsEl.GetString() ?? "" : "";
+                        var listed = v.TryGetProperty("listed", out var lEl) && lEl.ValueKind == JsonValueKind.True;
+
+                        State.Progress[prop.Name] = new WatchProgress
+                        {
+                            EpisodeIndex = Math.Max(0, ep),
+                            Position = Math.Max(0, pos),
+                            Duration = Math.Max(0, dur),
+                            UpdatedAt = at,
+                            Title = title,
+                            Total = total,
+                            Description = desc,
+                            Listed = listed
+                        };
+                        importedAny = true;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(favoritesJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(favoritesJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in doc.RootElement.EnumerateArray())
+                    {
+                        if (el.ValueKind != JsonValueKind.Object) continue;
+                        var id = el.TryGetProperty("id", out var iEl) ? iEl.GetString() ?? "" : "";
+                        if (string.IsNullOrWhiteSpace(id) || State.Favorites.Any(f => f.Id == id)) continue;
+                        var at = el.TryGetProperty("at", out var aEl) && aEl.TryGetInt64(out var al) ? al : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        if (at > 1_000_000_000_000L) at /= 1000;
+                        State.Favorites.Add(new FavoriteEntry
+                        {
+                            Id = id,
+                            AddedAt = at,
+                            Title = el.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "" : "",
+                            Total = el.TryGetProperty("total", out var totEl) && totEl.TryGetInt32(out var ti) ? ti : 0,
+                            Description = el.TryGetProperty("desc", out var dsEl) ? dsEl.GetString() ?? "" : ""
+                        });
+                        importedAny = true;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(searchesJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(searchesJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var el in doc.RootElement.EnumerateArray())
+                    {
+                        var s = el.GetString()?.Trim();
+                        if (!string.IsNullOrEmpty(s) && !State.RecentSearches.Contains(s, StringComparer.OrdinalIgnoreCase))
+                        {
+                            State.RecentSearches.Add(s);
+                            importedAny = true;
+                        }
+                    }
+                    if (State.RecentSearches.Count > MaxSearches)
+                        State.RecentSearches.RemoveRange(MaxSearches, State.RecentSearches.Count - MaxSearches);
+                }
+            }
+            catch { }
+        }
+
+        return importedAny;
     }
 
     private static bool TryReadState(string path, out PersistedState state)
@@ -107,6 +307,7 @@ public sealed class SettingsStore
             var parsed = JsonSerializer.Deserialize(json, AppJsonContext.Default.PersistedState);
             if (parsed is null) return false;
             parsed.Prefs ??= new AppPreferences();
+            parsed.Prefs.Shortcuts ??= new Dictionary<string, string>();
             parsed.Progress ??= new Dictionary<string, WatchProgress>();
             parsed.Favorites ??= [];
             parsed.RecentSearches ??= [];
@@ -123,19 +324,24 @@ public sealed class SettingsStore
     {
         lock (_gate)
         {
-            var dir = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
-            var tmp = _filePath + ".tmp";
-            var json = JsonSerializer.Serialize(State, AppJsonContext.Default.PersistedState);
-            File.WriteAllText(tmp, json);
-
-            if (File.Exists(_filePath))
-            {
-                try { File.Copy(_filePath, _backupPath, overwrite: true); } catch { }
-            }
-            File.Move(tmp, _filePath, overwrite: true);
+            SaveLocked();
         }
+    }
+
+    private void SaveLocked()
+    {
+        var dir = Path.GetDirectoryName(_filePath);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+        var tmp = _filePath + ".tmp";
+        var json = JsonSerializer.Serialize(State, AppJsonContext.Default.PersistedState);
+        File.WriteAllText(tmp, json);
+
+        if (File.Exists(_filePath))
+        {
+            try { File.Copy(_filePath, _backupPath, overwrite: true); } catch { }
+        }
+        File.Move(tmp, _filePath, overwrite: true);
     }
 
     public WatchProgress? GetProgress(string dramaId)
@@ -149,15 +355,32 @@ public sealed class SettingsStore
     public void SaveProgress(DramaItem? drama, string dramaId, int epIndex, double pos, double dur, bool markListed = false)
     {
         if (string.IsNullOrWhiteSpace(dramaId)) return;
+        bool changed;
         lock (_gate)
         {
             State.Progress.TryGetValue(dramaId, out var old);
+            var newEp = Math.Max(0, epIndex);
+            var newPos = Math.Max(0, pos);
+            var newListed = markListed || (old?.Listed ?? false);
+            var newDur = dur > 0 ? dur : (old?.Duration ?? 0);
+
+            // 脏检查：同一集进度变化不足 1 秒且未新标记入历史时，跳过无意义磁盘写入
+            if (old is not null &&
+                old.EpisodeIndex == newEp &&
+                old.Listed == newListed &&
+                Math.Abs(old.Position - newPos) < 1.0 &&
+                Math.Abs(old.Duration - newDur) < 1.0 &&
+                (!string.IsNullOrEmpty(old.Title) || string.IsNullOrEmpty(drama?.Title)))
+            {
+                return;
+            }
+
             var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var entry = new WatchProgress
             {
-                EpisodeIndex = Math.Max(0, epIndex),
-                Position = Math.Max(0, pos),
-                Duration = dur > 0 ? dur : (old?.Duration ?? 0),
+                EpisodeIndex = newEp,
+                Position = newPos,
+                Duration = newDur,
                 UpdatedAt = now,
                 Title = !string.IsNullOrWhiteSpace(drama?.Title) ? drama.Title : (old?.Title ?? ""),
                 Total = drama is { EpisodeCount: > 0 } ? drama.EpisodeCount : (old?.Total ?? 0),
@@ -165,12 +388,13 @@ public sealed class SettingsStore
                 CoverUrl = !string.IsNullOrWhiteSpace(drama?.LocalCoverPath ?? drama?.CoverUrl)
                     ? (drama?.LocalCoverPath ?? drama?.CoverUrl ?? "")
                     : (old?.CoverUrl ?? ""),
-                Listed = markListed || (old?.Listed ?? false)
+                Listed = newListed
             };
             State.Progress[dramaId] = entry;
             TrimProgressLocked();
+            changed = true;
         }
-        Save();
+        if (changed) Save();
     }
 
     public (int EpisodeIndex, double Position) ComputeResumePoint(string dramaId, int totalEpisodes)

@@ -186,4 +186,106 @@ public sealed class CoreTests
         Assert.True(clamped.Top >= work.Top);
         Assert.True(clamped.Bottom <= work.Bottom);
     }
+
+    [Fact]
+    public void SettingsStore_MigratesLegacyQtRecordsAndSkipsUnchangedProgressWrites()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"iha_qt_{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new SettingsStore(tempFile);
+            const string progressJson = """
+            {
+                "7450099999999999999": {
+                    "title": "旧版追更短剧",
+                    "total": 60,
+                    "ep": 12,
+                    "pos": 45.5,
+                    "dur": 120.0,
+                    "at": 1766100000000,
+                    "listed": true
+                }
+            }
+            """;
+            const string favJson = """
+            [
+                {
+                    "id": "7450099999999999999",
+                    "title": "旧版追更短剧",
+                    "total": 60,
+                    "at": 1766100000000
+                }
+            ]
+            """;
+            const string searchesJson = """["战神归来", "重生首富"]""";
+
+            var migrated = store.ImportLegacyQtRecordsJson(progressJson, favJson, searchesJson);
+            Assert.True(migrated);
+            Assert.True(store.IsFavorite("7450099999999999999"));
+            var (ep, pos) = store.ComputeResumePoint("7450099999999999999", 60);
+            Assert.Equal(12, ep);
+            Assert.Equal(45.5, pos, 1);
+            Assert.Contains("战神归来", store.State.RecentSearches);
+            // JS 毫秒时间戳应被折算为秒
+            Assert.True(store.State.Progress["7450099999999999999"].UpdatedAt < 2_000_000_000L);
+
+            // 验证进度脏标志：相同集数且位移 < 1 秒不触发落盘
+            var drama = new DramaItem { Id = "7450099999999999999", Title = "旧版追更短剧", EpisodeCount = 60 };
+            store.SaveProgress(drama, drama.Id, 12, 50.0, 120.0, markListed: true);
+            var firstWrite = File.GetLastWriteTimeUtc(tempFile);
+            Thread.Sleep(30);
+            store.SaveProgress(drama, drama.Id, 12, 50.4, 120.0, markListed: true);
+            var secondWrite = File.GetLastWriteTimeUtc(tempFile);
+            Assert.Equal(firstWrite, secondWrite);
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+            if (File.Exists(tempFile + ".bak")) File.Delete(tempFile + ".bak");
+        }
+    }
+
+    [Fact]
+    public void DanmakuLayoutEngine_DedupesSpamStripsEmojiTagsAndPrioritizesLikes()
+    {
+        var engine = new DanmakuLayoutEngine();
+        engine.UpdateViewport(540, 960);
+        engine.Configure(density: "low", area: "top", filterEmojiTags: true);
+
+        var items = new List<DanmakuItem>
+        {
+            // 5 秒内刷屏重复弹幕（不同表情括号）应合并为 1 条
+            new() { Id = "dup1", Text = "666[捂脸]", OffsetMs = 1000, Likes = 2 },
+            new() { Id = "dup2", Text = "666[笑哭]", OffsetMs = 2000, Likes = 1 },
+            new() { Id = "dup3", Text = "666", OffsetMs = 3000, Likes = 0 },
+            // 6 秒后再次出现应放行
+            new() { Id = "dup4", Text = "666", OffsetMs = 7000, Likes = 0 },
+            // 纯表情标签过滤后应丢弃
+            new() { Id = "only_emoji", Text = "[捂脸][爱慕]", OffsetMs = 1200, Likes = 99 },
+        };
+
+        // 同 1 秒桶内塞入超载弹幕，检验高赞优先保留
+        items.Add(new DanmakuItem { Id = "low_like_1", Text = "普通弹幕甲", OffsetMs = 10100, Likes = 0 });
+        items.Add(new DanmakuItem { Id = "low_like_2", Text = "普通弹幕乙", OffsetMs = 10150, Likes = 1 });
+        items.Add(new DanmakuItem { Id = "low_like_3", Text = "普通弹幕丙", OffsetMs = 10200, Likes = 2 });
+        items.Add(new DanmakuItem { Id = "low_like_4", Text = "普通弹幕丁", OffsetMs = 10250, Likes = 3 });
+        items.Add(new DanmakuItem { Id = "high_like", Text = "神评高赞弹幕", OffsetMs = 10300, Likes = 500 });
+
+        engine.SetItems(items);
+
+        var active = new List<ActiveDanmaku>();
+        engine.ComputeActive(2500, active);
+        // 2500ms 时只应有 1 条清洗后的 "666"，纯表情和重复刷屏均已剔除
+        Assert.Single(active);
+        Assert.Equal("666", active[0].Text);
+
+        // 11500ms 时高赞弹幕必须抢到轨道，且总使用轨道数不超过 low 密度上限 4
+        engine.ComputeActive(11500, active);
+        Assert.Contains(active, a => a.Text == "神评高赞弹幕");
+        Assert.True(active.Select(a => a.Lane).Distinct().Count() <= 4,
+            $"low density should cap at 4 lanes, got {active.Select(a => a.Lane).Distinct().Count()}");
+        // 同 10s 桶内 5 条并发弹幕在 4 条轨道中最多保留 4 条（低赞的被淘汰）
+        var tenSecItems = active.Where(a => a.Text != "666").ToList();
+        Assert.True(tenSecItems.Count <= 4, $"expected at most 4 items from saturated 10s bucket, got {tenSecItems.Count}");
+    }
 }

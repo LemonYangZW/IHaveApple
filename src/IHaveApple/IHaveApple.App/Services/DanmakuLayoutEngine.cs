@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using IHaveApple.Models;
 
 namespace IHaveApple.Services;
@@ -5,39 +6,57 @@ namespace IHaveApple.Services;
 public readonly record struct ActiveDanmaku(string Text, double X, double Y, int Lane);
 
 /// <summary>
-/// 全尺寸自适应弹幕防碰撞分道引擎（无 UI 依赖，可单元测试）：
-/// - 按视口宽度动态计算恒定阅读速度（~95 DIP/s），260px 小窗不龟爬、3440px 带鱼屏不飞逝；
-/// - 双重物理约束（右边缘入口间隔 + 长弹幕不追尾短弹幕），满道丢弃确保 0 重叠；
-/// - 矮横屏窗（height &lt; 260）自动收缩顶部安全带，不遮挡画面中央。
+/// 全尺寸自适应弹幕防碰撞精选分道引擎（无 UI 依赖，可单元测试）：
+/// - 5 秒滑动窗口同文刷屏去重 + 同秒桶内按点赞数高赞优先占位；
+/// - 可配密度（low/normal/high）、显示区域（top/half）与可选过滤 [表情] 标签；
+/// - 按视口宽度恒定阅读速度（~95 DIP/s）+ 双重物理防重叠约束（满道丢弃 0 重叠）。
 /// </summary>
-public sealed class DanmakuLayoutEngine
+public sealed partial class DanmakuLayoutEngine
 {
     public const int MaxOnScreen = 32;
 
-    private IReadOnlyList<DanmakuItem> _items = [];
+    private IReadOnlyList<DanmakuItem> _rawItems = [];
+    private List<DanmakuItem> _items = [];
     private int[] _lanes = []; // -1 表示因满道被防重叠丢弃
     private double[] _widths = [];
     private double _viewportWidth = 480;
+    private double _viewportHeight = 800;
     private double _bandTop = 82;
     private double _lineHeight = 23;
     private int _laneCount = 6;
     private double _fontSize = 14;
     private double _travelMs = 8000.0;
 
+    private string _density = "normal"; // low | normal | high
+    private string _area = "top";       // top | half
+    private bool _filterEmojiTags;
+
     public int ItemCount => _items.Count;
     public double FontSize => _fontSize;
     public double TravelMs => _travelMs;
 
+    public void Configure(string density, string area, bool filterEmojiTags)
+    {
+        var changed = _density != density || _area != area || _filterEmojiTags != filterEmojiTags;
+        _density = density;
+        _area = area;
+        _filterEmojiTags = filterEmojiTags;
+        if (changed)
+        {
+            RebuildFilteredAndAssign();
+        }
+    }
+
     public void SetItems(IReadOnlyList<DanmakuItem> items)
     {
-        _items = items;
-        AssignLanes();
+        _rawItems = items;
+        RebuildFilteredAndAssign();
     }
 
     public void UpdateViewport(double width, double height, double? explicitBandTop = null)
     {
         _viewportWidth = Math.Max(160, width);
-        // 恒定阅读速度：基于视口宽度计算滚动耗时，全尺寸观感一致
+        _viewportHeight = Math.Max(160, height);
         _travelMs = Math.Clamp((_viewportWidth + 180.0) / 0.095, 5500.0, 14000.0);
 
         _fontSize = Math.Clamp(Math.Round(Math.Min(height * 0.022, width * 0.042)), 11, 16);
@@ -45,9 +64,56 @@ public sealed class DanmakuLayoutEngine
 
         var defaultTop = height < 260 ? 34.0 : Math.Max(78.0, Math.Round(height * 0.11));
         _bandTop = explicitBandTop ?? defaultTop;
-        var bandBottom = Math.Round(height * (height < 260 ? 0.58 : 0.42));
-        _laneCount = Math.Max(1, Math.Min(8, (int)Math.Floor((bandBottom - _bandTop) / _lineHeight)));
+
+        var bottomFrac = height < 260
+            ? 0.58
+            : (_area == "half" ? 0.48 : 0.34);
+        var bandBottom = Math.Round(height * bottomFrac);
+
+        var densityMaxLanes = _density switch
+        {
+            "low" => 4,
+            "high" => 8,
+            _ => 6
+        };
+        _laneCount = Math.Max(1, Math.Min(densityMaxLanes, (int)Math.Floor((bandBottom - _bandTop) / _lineHeight)));
         AssignLanes();
+    }
+
+    private void RebuildFilteredAndAssign()
+    {
+        if (_rawItems.Count == 0)
+        {
+            _items = [];
+            _lanes = [];
+            _widths = [];
+            return;
+        }
+
+        // 1) 清洗文本 + 5 秒滑动窗口同文刷屏去重（保留点赞最高或最早的一条）
+        var lastSeenByText = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var deduped = new List<DanmakuItem>(_rawItems.Count);
+        foreach (var raw in _rawItems)
+        {
+            var text = _filterEmojiTags ? EmojiTagRegex().Replace(raw.Text, "").Trim() : raw.Text.Trim();
+            if (string.IsNullOrEmpty(text)) continue;
+
+            if (lastSeenByText.TryGetValue(text, out var prevMs) && raw.OffsetMs - prevMs < 5000)
+                continue;
+
+            lastSeenByText[text] = raw.OffsetMs;
+            deduped.Add(new DanmakuItem
+            {
+                Id = raw.Id,
+                Text = text,
+                OffsetMs = raw.OffsetMs,
+                Likes = raw.Likes
+            });
+        }
+
+        deduped.Sort((a, b) => a.OffsetMs.CompareTo(b.OffsetMs));
+        _items = deduped;
+        UpdateViewport(_viewportWidth, _viewportHeight);
     }
 
     public void AssignLanes()
@@ -57,12 +123,28 @@ public sealed class DanmakuLayoutEngine
         _widths = new double[count];
         if (count == 0) return;
 
+        Array.Fill(_lanes, -1);
+
+        // 按 1 秒时间桶内点赞数降序决定轨道分配优先级（高赞优先占道，低赞超密自动丢弃），
+        // 再按真实 OffsetMs 顺序推进物理防重叠状态。
+        var order = Enumerable.Range(0, count)
+            .OrderBy(i => _items[i].OffsetMs / 1000)
+            .ThenByDescending(i => _items[i].Likes)
+            .ThenBy(i => _items[i].OffsetMs)
+            .ToArray();
+
         var laneLastStart = new double[_laneCount];
         var laneLastWidth = new double[_laneCount];
         var laneOccupied = new bool[_laneCount];
-        var gap = Math.Max(18.0, _fontSize * 1.5);
+        var gapMult = _density switch
+        {
+            "low" => 2.4,
+            "high" => 1.2,
+            _ => 1.6
+        };
+        var gap = Math.Max(18.0, _fontSize * gapMult);
 
-        for (var i = 0; i < count; i++)
+        foreach (var i in order)
         {
             var it = _items[i];
             var tw = Math.Min(EstimateTextWidth(it.Text, _fontSize), _viewportWidth * 0.86);
@@ -79,11 +161,9 @@ public sealed class DanmakuLayoutEngine
 
                 var prevStart = laneLastStart[k];
                 var prevW = laneLastWidth[k];
+                if (it.OffsetMs < prevStart) continue;
 
-                // 约束 1：前一条尾部完全离开右边缘 + 安全间距
                 var enterSafe = prevStart + _travelMs * (prevW + gap) / (_viewportWidth + prevW);
-
-                // 约束 2：新弹幕更长导致速度更快时，离开左边缘前绝不追尾前一条尾部
                 var catchupSafe = prevStart + _travelMs * (1.0 - _viewportWidth / (_viewportWidth + tw)) + 160.0;
 
                 if (it.OffsetMs >= Math.Max(enterSafe, catchupSafe))
@@ -148,4 +228,7 @@ public sealed class DanmakuLayoutEngine
         }
         return Math.Ceiling(w * fontSize);
     }
+
+    [GeneratedRegex(@"\[[^\]]{1,8}\]")]
+    private static partial Regex EmojiTagRegex();
 }

@@ -20,6 +20,10 @@ namespace IHaveApple.Models;
 [JsonSerializable(typeof(PrewarmResponse))]
 [JsonSerializable(typeof(DanmakuPageResponse))]
 [JsonSerializable(typeof(List<DanmakuItem>))]
+[JsonSerializable(typeof(List<SuggestionItem>))]
+[JsonSerializable(typeof(HotSearchResponse))]
+[JsonSerializable(typeof(List<SeasonItem>))]
+[JsonSerializable(typeof(List<DramaItem>))]
 [JsonSerializable(typeof(PersistedState))]
 public partial class AppJsonContext : JsonSerializerContext
 {

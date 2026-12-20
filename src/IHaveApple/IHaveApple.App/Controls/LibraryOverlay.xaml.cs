@@ -18,6 +18,7 @@ public sealed partial class LibraryOverlay : UserControl
     private SettingsStore? _settings;
     private LibraryTab _tab = LibraryTab.Search;
     private CancellationTokenSource? _searchCts;
+    private CancellationTokenSource? _suggestCts;
     private int _columns = 1;
     private readonly List<UIElement> _currentCards = [];
 
@@ -51,6 +52,7 @@ public sealed partial class LibraryOverlay : UserControl
     public void Close()
     {
         _searchCts?.Cancel();
+        _suggestCts?.Cancel();
         RootGrid.Visibility = Visibility.Collapsed;
     }
 
@@ -118,9 +120,16 @@ public sealed partial class LibraryOverlay : UserControl
             case LibraryTab.Search:
                 BuildRecentChips();
                 if (!string.IsNullOrWhiteSpace(SearchBox.Text))
+                {
+                    HotSearchSection.Visibility = Visibility.Collapsed;
                     _ = RunSearchAsync(SearchBox.Text);
+                }
                 else
-                    ShowHint("输入关键词搜索在线短剧");
+                {
+                    SuggestScroller.Visibility = Visibility.Collapsed;
+                    ShowHint("输入关键词搜索在线短剧，或点击上方热搜词");
+                    _ = LoadHotSearchAsync();
+                }
                 break;
 
             case LibraryTab.History:
@@ -182,6 +191,8 @@ public sealed partial class LibraryOverlay : UserControl
             }
 
             EmptyHintText.Visibility = Visibility.Collapsed;
+            HotSearchSection.Visibility = Visibility.Collapsed;
+            SuggestScroller.Visibility = Visibility.Collapsed;
             var cards = new List<UIElement>(resp.Items.Count);
             foreach (var item in resp.Items)
             {
@@ -189,6 +200,9 @@ public sealed partial class LibraryOverlay : UserControl
                 cards.Add(BuildDramaCard(item, subtitle, resumeMode: false, onRemove: null));
             }
             SetCards(cards);
+
+            // 后台批量拉取 JPEG 封面并缓存落盘，完成后无感刷新
+            _ = EnrichAndRefreshAsync(resp.Items, resumeMode: false, ct);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -393,6 +407,112 @@ public sealed partial class LibraryOverlay : UserControl
         {
             return Colors.DarkSlateGray;
         }
+    }
+
+    private async Task LoadHotSearchAsync()
+    {
+        if (_api is null) return;
+        var hot = await _api.GetHotSearchAsync();
+        if (hot is null || _tab != LibraryTab.Search || !string.IsNullOrWhiteSpace(SearchBox.Text))
+            return;
+
+        HotChipsPanel.Children.Clear();
+        var items = hot.Guesses.Count > 0
+            ? hot.Guesses
+            : hot.Boards.SelectMany(b => b.Items).Take(12).ToList();
+
+        if (items.Count == 0)
+        {
+            HotSearchSection.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        foreach (var h in items.Take(12))
+        {
+            if (string.IsNullOrWhiteSpace(h.Title)) continue;
+            var captured = h;
+            var btn = new Button
+            {
+                Content = string.IsNullOrEmpty(h.Tag) ? h.Title : $"{h.Title} · {h.Tag}",
+                Style = (Style)Application.Current.Resources["CinemaPillButtonStyle"]
+            };
+            btn.Click += (_, _) =>
+            {
+                if (!string.IsNullOrWhiteSpace(captured.SeriesId))
+                {
+                    DramaSelected?.Invoke(new DramaItem
+                    {
+                        Id = captured.SeriesId,
+                        Title = captured.Title,
+                        EpisodeCount = captured.EpisodeCount,
+                        CoverUrl = captured.CoverUrl
+                    }, false);
+                }
+                else
+                {
+                    SearchBox.Text = captured.Title;
+                    _ = RunSearchAsync(captured.Title);
+                }
+            };
+            HotChipsPanel.Children.Add(btn);
+        }
+        HotSearchSection.Visibility = HotChipsPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task EnrichAndRefreshAsync(List<DramaItem> items, bool resumeMode, CancellationToken ct)
+    {
+        if (_api is null) return;
+        await _api.EnrichCoversAsync(items, ct);
+        if (ct.IsCancellationRequested || !IsOpen) return;
+
+        var cards = new List<UIElement>(items.Count);
+        foreach (var item in items)
+        {
+            var subtitle = item.EpisodeCount > 0 ? $"共 {item.EpisodeCount} 集" : "";
+            cards.Add(BuildDramaCard(item, subtitle, resumeMode, onRemove: null));
+        }
+        SetCards(cards);
+    }
+
+    private async void OnSearchTextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_api is null || _tab != LibraryTab.Search) return;
+        var text = SearchBox.Text.Trim();
+        _suggestCts?.Cancel();
+        if (string.IsNullOrEmpty(text))
+        {
+            SuggestScroller.Visibility = Visibility.Collapsed;
+            _ = LoadHotSearchAsync();
+            return;
+        }
+
+        _suggestCts = new CancellationTokenSource();
+        var ct = _suggestCts.Token;
+        try
+        {
+            await Task.Delay(220, ct);
+            var list = await _api.SuggestAsync(text, ct);
+            if (ct.IsCancellationRequested) return;
+            SuggestPanel.Children.Clear();
+            foreach (var s in list.Take(8))
+            {
+                var kw = s.DisplayText;
+                if (string.IsNullOrWhiteSpace(kw)) continue;
+                var btn = new Button
+                {
+                    Content = kw,
+                    Style = (Style)Application.Current.Resources["CinemaPillButtonStyle"]
+                };
+                btn.Click += (_, _) =>
+                {
+                    SearchBox.Text = kw;
+                    _ = RunSearchAsync(kw);
+                };
+                SuggestPanel.Children.Add(btn);
+            }
+            SuggestScroller.Visibility = SuggestPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (OperationCanceledException) { }
     }
 
     private void OnBackClicked(object sender, RoutedEventArgs e) => CloseRequested?.Invoke();

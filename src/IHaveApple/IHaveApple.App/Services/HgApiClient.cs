@@ -31,7 +31,12 @@ public sealed class HgApiClient : IDisposable
     private readonly SettingsStore _settings;
     private readonly ConcurrentDictionary<string, List<EpisodeItem>> _episodeCache = new();
     private readonly ConcurrentDictionary<string, List<DanmakuItem>> _danmakuCache = new();
+    private readonly ConcurrentDictionary<string, List<SeasonItem>> _seasonCache = new();
+    private readonly SemaphoreSlim _coverSem = new(4, 4);
+    private HotSearchResponse? _hotSearchCache;
+    private DateTime _hotSearchCachedAt;
     private CancellationTokenSource? _preloadCts;
+    private CancellationTokenSource? _batchCacheCts;
     private IReadOnlyList<(string DramaId, int EpisodeIndex)> _lastPreloadTargets = [];
     private string _lastPreloadDef = "";
 
@@ -226,6 +231,201 @@ public sealed class HgApiClient : IDisposable
         if (!_episodeCache.TryGetValue(seriesId, out var eps) || epIndex < 0 || epIndex >= eps.Count)
             return false;
         return TryFindLocalCachedMp4(eps[epIndex].Id, _settings.Prefs.DefinitionParam, strict: false) is not null;
+    }
+
+    /// <summary>返回当前剧本地已缓存的所有分集索引集合（0-based），用于选集面板已缓存标识。</summary>
+    public HashSet<int> GetCachedEpisodeIndices(string seriesId)
+    {
+        var set = new HashSet<int>();
+        if (!_episodeCache.TryGetValue(seriesId, out var eps) || eps.Count == 0)
+            return set;
+        for (var i = 0; i < eps.Count; i++)
+        {
+            if (TryFindLocalCachedMp4(eps[i].Id, _settings.Prefs.DefinitionParam, strict: false) is not null)
+                set.Add(i);
+        }
+        return set;
+    }
+
+    public async Task<List<SuggestionItem>> SuggestAsync(string prefix, CancellationToken ct = default)
+    {
+        var q = prefix.Trim();
+        if (string.IsNullOrEmpty(q)) return [];
+        try
+        {
+            await EnsureReadyAsync(ct);
+            var url = $"{OhgdProcessHost.BaseUrl}/v1/suggest?prefix={Uri.EscapeDataString(q)}";
+            return await _http.GetFromJsonAsync(url, AppJsonContext.Default.ListSuggestionItem, ct) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public async Task<HotSearchResponse?> GetHotSearchAsync(CancellationToken ct = default)
+    {
+        if (_hotSearchCache is not null && DateTime.UtcNow - _hotSearchCachedAt < TimeSpan.FromMinutes(10))
+            return _hotSearchCache;
+        try
+        {
+            await EnsureReadyAsync(ct);
+            var url = $"{OhgdProcessHost.BaseUrl}/v1/hot-search";
+            var resp = await _http.GetFromJsonAsync(url, AppJsonContext.Default.HotSearchResponse, ct);
+            if (resp is not null)
+            {
+                _hotSearchCache = resp;
+                _hotSearchCachedAt = DateTime.UtcNow;
+            }
+            return resp;
+        }
+        catch
+        {
+            return _hotSearchCache;
+        }
+    }
+
+    public async Task<List<SeasonItem>> GetSeasonsAsync(string seriesId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(seriesId)) return [];
+        if (_seasonCache.TryGetValue(seriesId, out var cached)) return cached;
+        try
+        {
+            await EnsureReadyAsync(ct);
+            var url = $"{OhgdProcessHost.BaseUrl}/v1/seasons/{Uri.EscapeDataString(seriesId)}";
+            var list = await _http.GetFromJsonAsync(url, AppJsonContext.Default.ListSeasonItem, ct) ?? [];
+            _seasonCache[seriesId] = list;
+            return list;
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// 批量拉取并缓存剧集封面（优先读本地 cache/covers/{id}.img，缺失时经 /v1/series-batch 补齐并并发落盘）。
+    /// </summary>
+    public async Task EnrichCoversAsync(IReadOnlyList<DramaItem> dramas, CancellationToken ct = default)
+    {
+        if (dramas.Count == 0) return;
+        Directory.CreateDirectory(CoverCacheDir);
+
+        var needRefreshIds = new List<string>();
+        foreach (var d in dramas)
+        {
+            var local = Path.Combine(CoverCacheDir, $"{SanitizeFileName(d.Id)}.img");
+            if (File.Exists(local) && new FileInfo(local).Length > 1024)
+            {
+                d.LocalCoverPath = new Uri(local).AbsoluteUri;
+                continue;
+            }
+            if (string.IsNullOrWhiteSpace(d.CoverUrl))
+                needRefreshIds.Add(d.Id);
+        }
+
+        if (needRefreshIds.Count > 0)
+        {
+            try
+            {
+                await EnsureReadyAsync(ct);
+                var idsParam = string.Join(",", needRefreshIds.Take(24));
+                var url = $"{OhgdProcessHost.BaseUrl}/v1/series-batch?ids={Uri.EscapeDataString(idsParam)}";
+                var details = await _http.GetFromJsonAsync(url, AppJsonContext.Default.ListDramaItem, ct);
+                if (details is not null)
+                {
+                    var map = details.Where(x => !string.IsNullOrWhiteSpace(x.CoverUrl))
+                                     .GroupBy(x => x.Id)
+                                     .ToDictionary(g => g.Key, g => g.First().CoverUrl);
+                    foreach (var d in dramas)
+                        if (string.IsNullOrWhiteSpace(d.CoverUrl) && map.TryGetValue(d.Id, out var cu))
+                            d.CoverUrl = cu;
+                }
+            }
+            catch { }
+        }
+
+        var tasks = new List<Task>();
+        foreach (var d in dramas)
+        {
+            if (!string.IsNullOrWhiteSpace(d.LocalCoverPath) || string.IsNullOrWhiteSpace(d.CoverUrl))
+                continue;
+            var captured = d;
+            tasks.Add(Task.Run(async () =>
+            {
+                await _coverSem.WaitAsync(ct);
+                try
+                {
+                    var local = Path.Combine(CoverCacheDir, $"{SanitizeFileName(captured.Id)}.img");
+                    using var resp = await _http.GetAsync(captured.CoverUrl, ct);
+                    if (!resp.IsSuccessStatusCode) return;
+                    var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                    // 校验标准 JPEG/PNG/WebP 魔数，避免将无法直接解码的 HEIC 误存
+                    if (IsStandardWebImage(bytes))
+                    {
+                        await File.WriteAllBytesAsync(local, bytes, ct);
+                        captured.LocalCoverPath = new Uri(local).AbsoluteUri;
+                    }
+                }
+                catch { }
+                finally { _coverSem.Release(); }
+            }, ct));
+        }
+        try { await Task.WhenAll(tasks); } catch { }
+    }
+
+    private static bool IsStandardWebImage(byte[] b)
+    {
+        if (b.Length < 12) return false;
+        // JPEG (FF D8 FF), PNG (89 50 4E 47), WebP (RIFF....WEBP)
+        if (b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF) return true;
+        if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true;
+        if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return true;
+        return false;
+    }
+
+    /// <summary>
+    /// 离线出行模式：一键后台批量缓存当前剧接下来 count 集（支持断点续传与进度回调）。
+    /// </summary>
+    public async Task<(int Cached, int Total)> CacheBatchEpisodesAsync(
+        string seriesId, int startEpIndex, int count, IProgress<(int Done, int Total)>? progress, CancellationToken externalCt = default)
+    {
+        _batchCacheCts?.Cancel();
+        _batchCacheCts?.Dispose();
+        _batchCacheCts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
+        var ct = _batchCacheCts.Token;
+
+        var eps = await GetEpisodesAsync(seriesId, ct);
+        if (eps.Count == 0) return (0, 0);
+
+        var start = Math.Clamp(startEpIndex, 0, eps.Count - 1);
+        var end = Math.Min(eps.Count, start + Math.Max(1, count));
+        var total = end - start;
+        var done = 0;
+        var def = _settings.Prefs.DefinitionParam;
+
+        for (var i = start; i < end; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var epId = eps[i].Id;
+            if (TryFindLocalCachedMp4(epId, def, strict: false) is null)
+            {
+                try
+                {
+                    var prewarmUrl = $"{OhgdProcessHost.BaseUrl}/v1/cache/prewarm/{Uri.EscapeDataString(epId)}";
+                    if (!string.IsNullOrEmpty(def)) prewarmUrl += $"?definition={Uri.EscapeDataString(def)}";
+                    await _http.GetAsync(prewarmUrl, ct);
+                    await WaitForCachedAsync(epId, def, 45, ct);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+            }
+            if (TryFindLocalCachedMp4(epId, def, strict: false) is not null)
+                done++;
+            progress?.Report((done, total));
+        }
+
+        return (done, total);
     }
 
     private static bool IsCompleteLocalFile(string path)
@@ -569,6 +769,9 @@ public sealed class HgApiClient : IDisposable
     {
         _preloadCts?.Cancel();
         _preloadCts?.Dispose();
+        _batchCacheCts?.Cancel();
+        _batchCacheCts?.Dispose();
+        _coverSem.Dispose();
         _http.Dispose();
     }
 }

@@ -15,10 +15,12 @@ public sealed partial class EpisodeSheetControl : UserControl
     private int _currentPage;
     private double _progressFraction;
     private Border? _activeProgressBar;
+    private HashSet<int> _cachedIndices = [];
 
     public bool IsOpen => RootGrid.Visibility == Visibility.Visible;
 
     public event Action<int>? EpisodePicked;
+    public event Action? BatchCacheRequested;
     public event Action? CloseRequested;
 
     public EpisodeSheetControl()
@@ -26,17 +28,30 @@ public sealed partial class EpisodeSheetControl : UserControl
         InitializeComponent();
     }
 
-    public void Open(int totalEpisodes, int currentEpisode, double progressFraction)
+    public void Open(int totalEpisodes, int currentEpisode, double progressFraction, HashSet<int>? cachedIndices = null)
     {
         _totalEpisodes = Math.Max(0, totalEpisodes);
         _currentEpisode = Math.Clamp(currentEpisode, 0, Math.Max(0, _totalEpisodes - 1));
         _progressFraction = Math.Clamp(progressFraction, 0, 1);
         _currentPage = _currentEpisode / PageSize;
+        _cachedIndices = cachedIndices ?? [];
 
         TotalText.Text = _totalEpisodes > 0 ? $"共 {_totalEpisodes} 集" : "";
         RootGrid.Visibility = Visibility.Visible;
         RebuildTabs();
         RebuildGrid();
+    }
+
+    public void UpdateCachedIndices(HashSet<int> cachedIndices)
+    {
+        _cachedIndices = cachedIndices;
+        if (IsOpen) RebuildGrid();
+    }
+
+    public void SetBatchCacheStatus(string? text, bool busy)
+    {
+        BatchCacheBtn.Content = string.IsNullOrEmpty(text) ? "缓存后 20 集" : text;
+        BatchCacheBtn.IsEnabled = !busy;
     }
 
     public void Close()
@@ -179,6 +194,21 @@ public sealed partial class EpisodeSheetControl : UserControl
             };
             cellGrid.Children.Add(numText);
 
+            // 本地已缓存小圆点（离线/弱网下可一眼辨别 0ms 秒开分集）
+            if (_cachedIndices.Contains(epIdx) && !isCurrent)
+            {
+                cellGrid.Children.Add(new Border
+                {
+                    Width = 5,
+                    Height = 5,
+                    CornerRadius = new CornerRadius(2.5),
+                    Background = crabapple,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 5, 5, 0)
+                });
+            }
+
             if (isCurrent)
             {
                 var track = new Grid
@@ -222,5 +252,6 @@ public sealed partial class EpisodeSheetControl : UserControl
         }
     }
 
+    private void OnBatchCacheClicked(object sender, RoutedEventArgs e) => BatchCacheRequested?.Invoke();
     private void OnCloseClicked(object sender, RoutedEventArgs e) => CloseRequested?.Invoke();
 }
