@@ -2,6 +2,7 @@ using IHaveApple.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.Storage.Pickers;
 using Windows.System;
 using WinRT.Interop;
@@ -10,20 +11,22 @@ namespace IHaveApple.Controls;
 
 public sealed partial class SettingsOverlay : UserControl
 {
-    private static readonly (string Action, string Label)[] ShortcutDefs =
+    private readonly record struct NavCategory(string Title, string ShortTitle, string Glyph, StackPanel Page);
+
+    private static readonly (string Action, string Label, string Glyph)[] ShortcutDefs =
     [
-        ("playPause", "播放 / 暂停"),
-        ("seekBack", "快退 5 秒"),
-        ("seekForward", "快进 5 秒"),
-        ("prevEpisode", "上一集 / 上一部"),
-        ("nextEpisode", "下一集 / 下一部"),
-        ("episodes", "打开选集"),
-        ("fullscreen", "全屏沉浸"),
-        ("mute", "静音切换"),
-        ("favorite", "收藏当前剧"),
-        ("danmaku", "弹幕开关"),
-        ("speedDown", "降低倍速"),
-        ("speedUp", "提高倍速")
+        ("playPause", "播放 / 暂停", "\uE768"),
+        ("seekBack", "快退 5 秒", "\uE892"),
+        ("seekForward", "快进 5 秒", "\uE893"),
+        ("prevEpisode", "上一集 / 上一部", "\uE74A"),
+        ("nextEpisode", "下一集 / 下一部", "\uE74B"),
+        ("episodes", "打开选集面板", "\uE8FD"),
+        ("fullscreen", "切换全屏沉浸", "\uE740"),
+        ("mute", "静音切换", "\uE74F"),
+        ("favorite", "收藏 / 取消收藏", "\uE734"),
+        ("danmaku", "弹幕开关", "\uE8BD"),
+        ("speedDown", "降低倍速", "\uE949"),
+        ("speedUp", "提高倍速", "\uE948")
     ];
 
     private SettingsStore? _settings;
@@ -33,6 +36,13 @@ public sealed partial class SettingsOverlay : UserControl
     private bool _loading;
     private string? _capturingAction;
     private Button? _capturingButton;
+
+    private NavCategory[] _categories = [];
+    private readonly List<(Button Btn, Border Indicator)> _sidebarItems = [];
+    private readonly List<(Button Btn, Border Indicator)> _compactItems = [];
+    private int _activeCategoryIndex;
+    private long _lastCacheBytes;
+    private int _lastCachedEpisodes;
 
     public bool IsOpen => RootGrid.Visibility == Visibility.Visible;
 
@@ -44,6 +54,289 @@ public sealed partial class SettingsOverlay : UserControl
     public SettingsOverlay()
     {
         InitializeComponent();
+        InitNavigation();
+    }
+
+    private void InitNavigation()
+    {
+        _categories =
+        [
+            new("播放与画质", "播放", "\uE768", PagePlayback),
+            new("弹幕体验", "弹幕", "\uE8BD", PageDanmaku),
+            new("窗口与操控", "窗口", "\uE737", PageWindow),
+            new("快捷键", "快捷键", "\uE765", PageShortcuts),
+            new("缓存与网络", "缓存", "\uEDA2", PageCache),
+            new("关于与更新", "关于", "\uE946", PageAbout)
+        ];
+
+        var iconFont = (FontFamily)Application.Current.Resources["IconFont"];
+        var uiFont = (FontFamily)Application.Current.Resources["UiMediumFont"];
+        var textPrimary = (Brush)Application.Current.Resources["Win11TextPrimaryBrush"];
+        var accent = (Brush)Application.Current.Resources["CrabappleBrush"];
+
+        SidebarNavPanel.Children.Clear();
+        CompactNavPanel.Children.Clear();
+        _sidebarItems.Clear();
+        _compactItems.Clear();
+
+        for (var i = 0; i < _categories.Length; i++)
+        {
+            var idx = i;
+            var cat = _categories[i];
+
+            // 宽屏侧边栏项：左侧 3px Win11 强调指示条 + 图标 + 标题
+            var sideIndicator = new Border
+            {
+                Width = 3,
+                Height = 16,
+                CornerRadius = new CornerRadius(1.5),
+                Background = accent,
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
+            };
+            var sideRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 10,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            sideRow.Children.Add(sideIndicator);
+            sideRow.Children.Add(new TextBlock
+            {
+                Text = cat.Glyph,
+                FontFamily = iconFont,
+                FontSize = 15,
+                Foreground = textPrimary,
+                VerticalAlignment = VerticalAlignment.Center,
+                Width = 18,
+                TextAlignment = TextAlignment.Center
+            });
+            sideRow.Children.Add(new TextBlock
+            {
+                Text = cat.Title,
+                FontFamily = uiFont,
+                FontSize = 13,
+                Foreground = textPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var sideBtn = new Button
+            {
+                Content = sideRow,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Height = 36,
+                Padding = new Thickness(6, 0, 10, 0),
+                CornerRadius = new CornerRadius(5),
+                BorderThickness = new Thickness(0),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+            };
+            sideBtn.Click += (_, _) => SelectCategory(idx);
+            SidebarNavPanel.Children.Add(sideBtn);
+            _sidebarItems.Add((sideBtn, sideIndicator));
+
+            // 窄窗顶部紧凑导航项：图标 + 短标题 + 底部 2px 指示条
+            var topIndicator = new Border
+            {
+                Height = 2,
+                CornerRadius = new CornerRadius(1),
+                Background = accent,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(6, 0, 6, 0),
+                Visibility = Visibility.Collapsed
+            };
+            var topInner = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 3)
+            };
+            topInner.Children.Add(new TextBlock
+            {
+                Text = cat.Glyph,
+                FontFamily = iconFont,
+                FontSize = 12,
+                Foreground = textPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            topInner.Children.Add(new TextBlock
+            {
+                Text = cat.ShortTitle,
+                FontFamily = uiFont,
+                FontSize = 12,
+                Foreground = textPrimary,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var topStack = new StackPanel { Spacing = 0 };
+            topStack.Children.Add(topInner);
+            topStack.Children.Add(topIndicator);
+
+            var topBtn = new Button
+            {
+                Content = topStack,
+                Height = 32,
+                Padding = new Thickness(10, 4, 10, 0),
+                CornerRadius = new CornerRadius(5),
+                BorderThickness = new Thickness(0),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+            };
+            topBtn.Click += (_, _) => SelectCategory(idx);
+            CompactNavPanel.Children.Add(topBtn);
+            _compactItems.Add((topBtn, topIndicator));
+        }
+
+        SelectCategory(0);
+    }
+
+    private void SelectCategory(int index)
+    {
+        if (index < 0 || index >= _categories.Length) return;
+        _activeCategoryIndex = index;
+
+        if (!string.IsNullOrEmpty(SettingsSearchBox.Text))
+            SettingsSearchBox.Text = "";
+
+        ApplyCategoryVisuals();
+        ContentScroll.ChangeView(null, 0, null, disableAnimation: true);
+    }
+
+    private void ApplyCategoryVisuals()
+    {
+        var selectedBg = (Brush)Application.Current.Resources["Win11SubtleSelectedBrush"];
+        var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+
+        for (var i = 0; i < _categories.Length; i++)
+        {
+            var isActive = i == _activeCategoryIndex;
+            _categories[i].Page.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+            ResetPageChildrenVisibility(_categories[i].Page);
+
+            _sidebarItems[i].Btn.Background = isActive ? selectedBg : transparent;
+            _sidebarItems[i].Indicator.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+
+            _compactItems[i].Btn.Background = isActive ? selectedBg : transparent;
+            _compactItems[i].Indicator.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        PageTitleText.Text = _categories[_activeCategoryIndex].Title;
+        SearchEmptyPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private static void ResetPageChildrenVisibility(StackPanel page)
+    {
+        foreach (var child in page.Children)
+        {
+            child.Visibility = Visibility.Visible;
+            if (child is StackPanel sub)
+            {
+                foreach (var sc in sub.Children)
+                    sc.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
+    private void OnOverlaySizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        ApplyResponsiveLayout(e.NewSize.Width);
+    }
+
+    private void ApplyResponsiveLayout(double width)
+    {
+        if (width <= 0) return;
+        var compact = width < 660;
+
+        SidebarColumn.Width = compact ? new GridLength(0) : new GridLength(220);
+        SidebarPane.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        CompactNavScroll.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+
+        ContentFrame.CornerRadius = compact ? new CornerRadius(0) : new CornerRadius(8, 0, 0, 0);
+        ContentFrame.BorderThickness = compact ? new Thickness(0, 1, 0, 0) : new Thickness(1, 1, 0, 0);
+        ContentRoot.Padding = compact ? new Thickness(12, 12, 12, 24) : new Thickness(24, 18, 24, 28);
+        PageTitleText.FontSize = compact ? 18 : 22;
+
+        // 极窄竖屏窗口（< 420 DIP）同步收紧搜索框和下拉框宽度，避免卡片内容过窄
+        var narrow = width < 420;
+        SettingsSearchBox.Width = narrow ? Math.Max(118, width - 150) : (compact ? 170 : 220);
+        var comboW = narrow ? 132.0 : 152.0;
+        VideoPresetCombo.Width = comboW;
+        QualityCombo.Width = comboW;
+        DanmakuDensityCombo.Width = comboW;
+        DanmakuAreaCombo.Width = comboW;
+        CloseActionCombo.Width = comboW;
+        WheelActionCombo.Width = comboW;
+        BossKeyBox.Width = narrow ? 104.0 : 140.0;
+        PreloadCountCombo.Width = comboW;
+        MaxCacheCombo.Width = comboW;
+        UpdateChannelCombo.Width = comboW;
+        DanmakuOpacitySlider.Width = narrow ? 78.0 : 116.0;
+    }
+
+    private void OnSearchTextChanged(object sender, TextChangedEventArgs e)
+    {
+        var query = SettingsSearchBox.Text.Trim();
+        if (string.IsNullOrEmpty(query))
+        {
+            ApplyCategoryVisuals();
+            return;
+        }
+
+        var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        for (var i = 0; i < _categories.Length; i++)
+        {
+            _sidebarItems[i].Btn.Background = transparent;
+            _sidebarItems[i].Indicator.Visibility = Visibility.Collapsed;
+            _compactItems[i].Btn.Background = transparent;
+            _compactItems[i].Indicator.Visibility = Visibility.Collapsed;
+        }
+
+        var totalMatches = 0;
+        foreach (var cat in _categories)
+        {
+            var pageMatches = 0;
+            foreach (var child in cat.Page.Children)
+            {
+                if (child is Border card)
+                {
+                    var match = MatchesQuery(card.Tag as string, query);
+                    card.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
+                    if (match) pageMatches++;
+                }
+                else if (child is StackPanel sub && sub == ShortcutsListPanel)
+                {
+                    var subMatches = 0;
+                    foreach (var sc in sub.Children)
+                    {
+                        if (sc is Border scCard)
+                        {
+                            var match = MatchesQuery(scCard.Tag as string, query);
+                            scCard.Visibility = match ? Visibility.Visible : Visibility.Collapsed;
+                            if (match) subMatches++;
+                        }
+                    }
+                    sub.Visibility = subMatches > 0 ? Visibility.Visible : Visibility.Collapsed;
+                    pageMatches += subMatches;
+                }
+                else
+                {
+                    // 搜索模式下隐藏分组小标题，避免出现空分组标题
+                    child.Visibility = Visibility.Collapsed;
+                }
+            }
+
+            cat.Page.Visibility = pageMatches > 0 ? Visibility.Visible : Visibility.Collapsed;
+            totalMatches += pageMatches;
+        }
+
+        PageTitleText.Text = $"搜索「{query}」";
+        SearchEmptyPanel.Visibility = totalMatches == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static bool MatchesQuery(string? keywords, string query)
+    {
+        if (string.IsNullOrWhiteSpace(keywords)) return false;
+        return keywords.Contains(query, StringComparison.OrdinalIgnoreCase);
     }
 
     public void Bind(SettingsStore settings, HgApiClient api, UpdaterService updater, IntPtr ownerHwnd)
@@ -56,9 +349,11 @@ public sealed partial class SettingsOverlay : UserControl
 
     public void UpdateGpuStatus(string hwdec)
     {
-        GpuBadgeText.Text = string.IsNullOrEmpty(hwdec) || hwdec == "none"
+        var label = string.IsNullOrEmpty(hwdec) || hwdec == "none"
             ? "渲染: D3D11"
             : $"GPU 硬解: {hwdec}";
+        GpuBadgeText.Text = label;
+        SidebarGpuText.Text = label;
     }
 
     public void Open()
@@ -72,7 +367,7 @@ public sealed partial class SettingsOverlay : UserControl
         TitleCardToggle.IsOn = p.TitleCard;
         DanmakuToggle.IsOn = p.Danmaku;
         DanmakuOpacitySlider.Value = Math.Round(Math.Clamp(p.DanmakuOpacity, 0.35, 1.0) * 100);
-        DanmakuOpacityLabel.Text = $"弹幕透明度 {Math.Round(DanmakuOpacitySlider.Value)}%";
+        DanmakuOpacityLabel.Text = $"{Math.Round(DanmakuOpacitySlider.Value)}%";
         SelectByTag(DanmakuDensityCombo, p.DanmakuDensity);
         SelectByTag(DanmakuAreaCombo, p.DanmakuArea);
         DanmakuFilterEmojiToggle.IsOn = p.DanmakuFilterEmojiTags;
@@ -90,12 +385,15 @@ public sealed partial class SettingsOverlay : UserControl
         SelectByTag(PreloadCountCombo, p.PreloadCount.ToString());
         SelectByTag(MaxCacheCombo, p.MaxCacheMB.ToString());
 
-        CachePathText.Text = $"缓存目录：{_settings.EffectiveCacheRoot}";
+        CachePathText.Text = $"存储位置：{_settings.EffectiveCacheRoot}";
         VersionText.Text = $"当前版本：{_updater?.CurrentVersion ?? "dev"}";
+        SettingsSearchBox.Text = "";
         RebuildShortcutsList();
+        ApplyCategoryVisuals();
         _loading = false;
 
         RootGrid.Visibility = Visibility.Visible;
+        if (ActualWidth > 0) ApplyResponsiveLayout(ActualWidth);
         _ = RefreshCacheSizeAsync();
     }
 
@@ -107,9 +405,22 @@ public sealed partial class SettingsOverlay : UserControl
     private async Task RefreshCacheSizeAsync()
     {
         if (_api is null) return;
-        CacheSizeText.Text = "缓存占用：计算中...";
+        CacheSizeText.Text = "正在计算缓存占用...";
         var stats = await _api.ComputeCacheStatsAsync();
-        CacheSizeText.Text = $"缓存占用：{HgApiClient.FormatBytes(stats.TotalBytes)}（已缓存 {stats.CachedEpisodeCount} 集）";
+        _lastCacheBytes = stats.TotalBytes;
+        _lastCachedEpisodes = stats.CachedEpisodeCount;
+        UpdateCacheUsageVisual();
+    }
+
+    private void UpdateCacheUsageVisual()
+    {
+        var maxMb = Math.Max(512, _settings?.Prefs.MaxCacheMB ?? 2048);
+        var limitBytes = (double)maxMb * 1024.0 * 1024.0;
+        var pct = Math.Clamp(_lastCacheBytes / limitBytes * 100.0, 0.0, 100.0);
+
+        CacheUsageBar.Value = pct;
+        CacheUsagePercentText.Text = $"{Math.Round(pct)}%";
+        CacheSizeText.Text = $"已占用 {HgApiClient.FormatBytes(_lastCacheBytes)} / 上限 {maxMb / 1024} GB · 已缓存 {_lastCachedEpisodes} 集";
     }
 
     private void SaveFromUi()
@@ -157,6 +468,7 @@ public sealed partial class SettingsOverlay : UserControl
             if (_settings.Prefs.MaxCacheMB == mb) return;
             _settings.Prefs.MaxCacheMB = mb;
             _settings.Save();
+            UpdateCacheUsageVisual();
             await _api.ApplyCacheLimitAsync();
             ToastRequested?.Invoke($"缓存上限已调整为 {mb / 1024} GB");
         }
@@ -194,7 +506,7 @@ public sealed partial class SettingsOverlay : UserControl
     private void OnDanmakuOpacityChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
         if (DanmakuOpacityLabel is not null)
-            DanmakuOpacityLabel.Text = $"弹幕透明度 {Math.Round(e.NewValue)}%";
+            DanmakuOpacityLabel.Text = $"{Math.Round(e.NewValue)}%";
         SaveFromUi();
     }
 
@@ -211,7 +523,7 @@ public sealed partial class SettingsOverlay : UserControl
 
             ToastRequested?.Invoke("正在切换缓存目录并重启片源服务...");
             await _api.SwitchCacheDirAsync(folder.Path);
-            CachePathText.Text = $"缓存目录：{_settings.EffectiveCacheRoot}";
+            CachePathText.Text = $"存储位置：{_settings.EffectiveCacheRoot}";
             await RefreshCacheSizeAsync();
             ToastRequested?.Invoke("缓存目录已更新");
         }
@@ -228,34 +540,56 @@ public sealed partial class SettingsOverlay : UserControl
         _capturingAction = null;
         _capturingButton = null;
 
-        var subtitleBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SubtitleBrush"];
-        var pillStyle = (Style)Application.Current.Resources["CinemaPillButtonStyle"];
+        var cardStyle = (Style)Application.Current.Resources["Win11SettingsCardStyle"];
+        var iconStyle = (Style)Application.Current.Resources["Win11CardIconStyle"];
+        var titleStyle = (Style)Application.Current.Resources["Win11CardTitleStyle"];
+        var keycapStyle = (Style)Application.Current.Resources["Win11KeycapButtonStyle"];
+        var accentBg = (Brush)Application.Current.Resources["CrabappleDeepBrush"];
+        var normalKeyBg = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x33, 0x33, 0x33));
 
-        foreach (var (action, label) in ShortcutDefs)
+        foreach (var (action, label, glyph) in ShortcutDefs)
         {
-            var row = new Grid();
-            row.Children.Add(new TextBlock
+            var currentKey = _settings.GetShortcut(action);
+
+            var grid = new Grid { ColumnSpacing = 14 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var icon = new TextBlock { Text = glyph, Style = iconStyle };
+            Grid.SetColumn(icon, 0);
+            grid.Children.Add(icon);
+
+            var title = new TextBlock
             {
                 Text = label,
-                Foreground = subtitleBrush,
+                Style = titleStyle,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            Grid.SetColumn(title, 1);
+            grid.Children.Add(title);
 
             var capturedAction = action;
             var btn = new Button
             {
-                Content = _settings.GetShortcut(action),
-                Style = pillStyle,
+                Content = currentKey,
+                Style = keycapStyle,
                 HorizontalAlignment = HorizontalAlignment.Right,
-                MinWidth = 76
+                VerticalAlignment = VerticalAlignment.Center
             };
+            Grid.SetColumn(btn, 2);
+
             btn.Click += (_, _) =>
             {
                 if (_capturingButton is not null && _capturingAction is not null)
+                {
                     _capturingButton.Content = _settings.GetShortcut(_capturingAction);
+                    _capturingButton.Background = normalKeyBg;
+                }
                 _capturingAction = capturedAction;
                 _capturingButton = btn;
                 btn.Content = "请按键...";
+                btn.Background = accentBg;
                 btn.Focus(FocusState.Programmatic);
             };
             btn.KeyDown += (_, args) =>
@@ -265,6 +599,7 @@ public sealed partial class SettingsOverlay : UserControl
                 if (args.Key == VirtualKey.Escape)
                 {
                     btn.Content = _settings.GetShortcut(capturedAction);
+                    btn.Background = normalKeyBg;
                     _capturingAction = null;
                     _capturingButton = null;
                     return;
@@ -273,13 +608,23 @@ public sealed partial class SettingsOverlay : UserControl
                 if (string.IsNullOrEmpty(keyStr)) return;
                 _settings.SetShortcut(capturedAction, keyStr);
                 btn.Content = keyStr;
+                btn.Background = normalKeyBg;
                 _capturingAction = null;
                 _capturingButton = null;
                 ToastRequested?.Invoke($"已将「{label}」设为 {keyStr}");
             };
 
-            row.Children.Add(btn);
-            ShortcutsListPanel.Children.Add(row);
+            grid.Children.Add(btn);
+
+            var card = new Border
+            {
+                Style = cardStyle,
+                MinHeight = 50,
+                Padding = new Thickness(16, 8, 16, 8),
+                Tag = $"快捷键 {label} {currentKey} 键盘",
+                Child = grid
+            };
+            ShortcutsListPanel.Children.Add(card);
         }
     }
 

@@ -1,182 +1,749 @@
 <UserControl
     x:Class="IHaveApple.Controls.SettingsOverlay"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    SizeChanged="OnOverlaySizeChanged">
+
     <Grid x:Name="RootGrid"
           Visibility="Collapsed"
-          Background="{StaticResource CurtainBrush}"
-          Padding="16,12,16,16">
+          Background="{StaticResource Win11CanvasBrush}">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- 顶栏：左侧返回 -->
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="8" Margin="0,0,0,12" VerticalAlignment="Center">
-            <Button Style="{StaticResource CinemaIconButtonStyle}"
-                    Content="&#xE72B;"
-                    ToolTipService.ToolTip="返回播放 (Esc)"
-                    Click="OnBackClicked" />
-            <TextBlock Text="设置"
-                       FontFamily="{StaticResource UiBoldFont}"
-                       FontSize="17"
-                       Foreground="{StaticResource SubtitleBrush}"
-                       VerticalAlignment="Center" />
-            <Border Background="{StaticResource ProsceniumBrush}"
-                    CornerRadius="6"
-                    Padding="8,2"
-                    VerticalAlignment="Center"
-                    Margin="8,0,0,0">
-                <TextBlock x:Name="GpuBadgeText"
-                           Text="GPU: d3d11va"
-                           FontFamily="{StaticResource UiMediumFont}"
-                           FontSize="11"
-                           Foreground="{StaticResource CrabappleBrush}" />
-            </Border>
-        </StackPanel>
+        <!-- 顶栏：Windows 11 一体化返回 + 标题 + 实时搜索框 -->
+        <Grid Grid.Row="0" Height="48" Padding="10,6,12,6" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
 
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel Spacing="16" MaxWidth="520">
+            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <Button Style="{StaticResource Win11BackButtonStyle}"
+                        Content="&#xE72B;"
+                        ToolTipService.ToolTip="返回播放 (Esc)"
+                        Click="OnBackClicked" />
+                <TextBlock Text="&#xE713;"
+                           FontFamily="{StaticResource IconFont}"
+                           FontSize="15"
+                           Foreground="{StaticResource CrabappleBrush}"
+                           VerticalAlignment="Center"
+                           Margin="2,0,0,0" />
+                <TextBlock Text="设置"
+                           FontFamily="{StaticResource UiBoldFont}"
+                           FontSize="15"
+                           Foreground="{StaticResource Win11TextPrimaryBrush}"
+                           VerticalAlignment="Center" />
+            </StackPanel>
 
-                <!-- 播放分组 -->
-                <StackPanel Spacing="10" Background="{StaticResource WingBrush}" Padding="14" CornerRadius="10">
-                    <TextBlock Text="播放" FontFamily="{StaticResource UiBoldFont}" FontSize="14" Foreground="{StaticResource CrabappleBrush}" />
-                    <ToggleSwitch x:Name="AutoNextToggle" Header="自动播放下一集" Toggled="OnPrefChanged" />
-                    <ToggleSwitch x:Name="PauseOnMinToggle" Header="最小化时自动暂停" Toggled="OnPrefChanged" />
-                    <ToggleSwitch x:Name="TitleCardToggle" Header="切集显示集号字幕卡" Toggled="OnPrefChanged" />
-                    <ToggleSwitch x:Name="DanmakuToggle" Header="显示弹幕" Toggled="OnPrefChanged" />
-                    <Grid>
-                        <TextBlock x:Name="DanmakuOpacityLabel" Text="弹幕透明度 84%" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <Slider x:Name="DanmakuOpacitySlider" HorizontalAlignment="Right" Width="150" Minimum="35" Maximum="100" Value="84" Style="{StaticResource CinemaSliderStyle}" ValueChanged="OnDanmakuOpacityChanged" />
-                    </Grid>
-                    <Grid>
-                        <TextBlock Text="弹幕密度（高赞优先）" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="DanmakuDensityCombo" HorizontalAlignment="Right" Width="136" SelectionChanged="OnComboChanged">
-                            <ComboBoxItem Content="精简（最多 4 道）" Tag="low" />
-                            <ComboBoxItem Content="标准（最多 6 道）" Tag="normal" />
-                            <ComboBoxItem Content="密集（最多 8 道）" Tag="high" />
-                        </ComboBox>
-                    </Grid>
-                    <Grid>
-                        <TextBlock Text="弹幕显示区域" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="DanmakuAreaCombo" HorizontalAlignment="Right" Width="136" SelectionChanged="OnComboChanged">
-                            <ComboBoxItem Content="画面顶部" Tag="top" />
-                            <ComboBoxItem Content="画面上半屏" Tag="half" />
-                        </ComboBox>
-                    </Grid>
-                    <ToggleSwitch x:Name="DanmakuFilterEmojiToggle" Header="过滤 [捂脸] 等文本表情标签" Toggled="OnPrefChanged" />
-                    <ToggleSwitch x:Name="KeepAwakeToggle" Header="播放时阻止息屏与休眠" Toggled="OnPrefChanged" />
+            <!-- Win11 设置搜索框 -->
+            <Grid Grid.Column="2" VerticalAlignment="Center">
+                <TextBox x:Name="SettingsSearchBox"
+                         Width="200"
+                         Height="32"
+                         PlaceholderText="查找设置"
+                         FontSize="13"
+                         Padding="10,4,28,4"
+                         CornerRadius="4"
+                         TextChanged="OnSearchTextChanged" />
+                <TextBlock Text="&#xE721;"
+                           FontFamily="{StaticResource IconFont}"
+                           FontSize="12"
+                           Foreground="{StaticResource Win11TextSecondaryBrush}"
+                           HorizontalAlignment="Right"
+                           VerticalAlignment="Center"
+                           Margin="0,0,10,0"
+                           IsHitTestVisible="False" />
+            </Grid>
+        </Grid>
 
-                    <Grid>
-                        <TextBlock Text="默认清晰度" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="QualityCombo" HorizontalAlignment="Right" Width="136" SelectionChanged="OnComboChanged">
-                            <ComboBoxItem Content="自动" />
-                            <ComboBoxItem Content="1080P" />
-                            <ComboBoxItem Content="720P" />
-                            <ComboBoxItem Content="480P" />
-                        </ComboBox>
-                    </Grid>
+        <!-- 窄窗模式（< 660 DIP）：顶部 Windows 11 紧凑分类胶囊导航条 -->
+        <ScrollViewer x:Name="CompactNavScroll"
+                      Grid.Row="1"
+                      Visibility="Collapsed"
+                      HorizontalScrollBarVisibility="Hidden"
+                      VerticalScrollBarVisibility="Disabled"
+                      HorizontalScrollMode="Auto"
+                      Padding="10,0,10,8">
+            <StackPanel x:Name="CompactNavPanel" Orientation="Horizontal" Spacing="4" />
+        </ScrollViewer>
 
-                    <Grid>
-                        <TextBlock Text="画质增强引擎" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="VideoPresetCombo" HorizontalAlignment="Right" Width="136" SelectionChanged="OnComboChanged">
-                            <ComboBoxItem Content="影院精修（推荐）" Tag="cinema" />
-                            <ComboBoxItem Content="极致超清" Tag="ultra" />
-                            <ComboBoxItem Content="极速省电" Tag="eco" />
-                        </ComboBox>
-                    </Grid>
-                </StackPanel>
+        <!-- 主体双栏区：左侧 Win11 NavigationView 侧边栏 + 右侧圆角内容页 -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="SidebarColumn" Width="220" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
 
-                <!-- 窗口与操控分组 -->
-                <StackPanel Spacing="10" Background="{StaticResource WingBrush}" Padding="14" CornerRadius="10">
-                    <TextBlock Text="窗口与操控" FontFamily="{StaticResource UiBoldFont}" FontSize="14" Foreground="{StaticResource CrabappleBrush}" />
-                    <ToggleSwitch x:Name="FitWindowToggle" Header="按片源比例自动调整窗口" Toggled="OnPrefChanged" />
-                    <ToggleSwitch x:Name="AlwaysOnTopToggle" Header="窗口置顶" Toggled="OnPrefChanged" />
-
-                    <Grid>
-                        <TextBlock Text="关闭按钮行为" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="CloseActionCombo" HorizontalAlignment="Right" Width="140" SelectionChanged="OnComboChanged">
-                            <ComboBoxItem Content="退出程序" Tag="quit" />
-                            <ComboBoxItem Content="最小化到托盘" Tag="tray" />
-                        </ComboBox>
-                    </Grid>
-
-                    <Grid>
-                        <TextBlock Text="鼠标滚轮行为" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="WheelActionCombo" HorizontalAlignment="Right" Width="140" SelectionChanged="OnComboChanged">
-                            <ComboBoxItem Content="切换短剧 / 集" Tag="episode" />
-                            <ComboBoxItem Content="调节音量" Tag="volume" />
-                        </ComboBox>
-                    </Grid>
-
-                    <Grid>
-                        <TextBlock Text="一键隐藏（老板键）" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <TextBox x:Name="BossKeyBox" HorizontalAlignment="Right" Width="140" PlaceholderText="Alt+`" LostFocus="OnBossKeyLostFocus" />
-                    </Grid>
-                </StackPanel>
-
-                <!-- 缓存与片源服务 -->
-                <StackPanel Spacing="10" Background="{StaticResource WingBrush}" Padding="14" CornerRadius="10">
-                    <TextBlock Text="缓存与弱网优化" FontFamily="{StaticResource UiBoldFont}" FontSize="14" Foreground="{StaticResource CrabappleBrush}" />
-                    <Grid>
-                        <TextBlock Text="无缝预载集数" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="PreloadCountCombo" HorizontalAlignment="Right" Width="140" SelectionChanged="OnComboChanged">
-                            <ComboBoxItem Content="3 集（省流）" Tag="3" />
-                            <ComboBoxItem Content="5 集（推荐）" Tag="5" />
-                            <ComboBoxItem Content="8 集（弱网强化）" Tag="8" />
-                        </ComboBox>
-                    </Grid>
-                    <Grid>
-                        <TextBlock Text="视频缓存空间上限" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="MaxCacheCombo" HorizontalAlignment="Right" Width="140" SelectionChanged="OnMaxCacheChanged">
-                            <ComboBoxItem Content="1 GB" Tag="1024" />
-                            <ComboBoxItem Content="2 GB（推荐）" Tag="2048" />
-                            <ComboBoxItem Content="4 GB" Tag="4096" />
-                            <ComboBoxItem Content="8 GB（强离线）" Tag="8192" />
-                        </ComboBox>
-                    </Grid>
-                    <TextBlock x:Name="CachePathText" FontSize="12" Foreground="{StaticResource AsideBrush}" TextWrapping="Wrap" />
-                    <Grid>
-                        <TextBlock x:Name="CacheSizeText" Text="缓存占用：计算中..." VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                            <Button Content="更换目录" Style="{StaticResource CinemaPillButtonStyle}" Click="OnChangeCacheDirClicked" />
-                            <Button Content="清理缓存" Style="{StaticResource CinemaPillButtonStyle}" Click="OnClearCacheClicked" />
-                            <Button Content="重置设备" Style="{StaticResource CinemaPillButtonStyle}" Click="OnResetDeviceClicked" />
+            <!-- 左侧 Win11 导航栏（宽屏显示） -->
+            <ScrollViewer x:Name="SidebarPane"
+                          Grid.Column="0"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="10,2,10,16">
+                <StackPanel Spacing="12">
+                    <!-- 应用身份头卡（复刻 Win11 设置顶部账户/设备栏） -->
+                    <Grid Padding="6,6,6,8" ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0"
+                                Width="38"
+                                Height="38"
+                                CornerRadius="19"
+                                Background="{StaticResource CrabappleDeepBrush}">
+                            <TextBlock Text="&#xE714;"
+                                       FontFamily="{StaticResource IconFont}"
+                                       FontSize="17"
+                                       Foreground="{StaticResource Win11TextPrimaryBrush}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                            <TextBlock Text="IHaveApple"
+                                       FontFamily="{StaticResource UiBoldFont}"
+                                       FontSize="14"
+                                       Foreground="{StaticResource Win11TextPrimaryBrush}" />
+                            <TextBlock x:Name="SidebarGpuText"
+                                       Text="GPU 硬解: d3d11va"
+                                       FontSize="11"
+                                       Foreground="{StaticResource Win11TextSecondaryBrush}"
+                                       TextTrimming="CharacterEllipsis" />
                         </StackPanel>
                     </Grid>
-                </StackPanel>
 
-                <!-- 自定义快捷键 -->
-                <StackPanel Spacing="10" Background="{StaticResource WingBrush}" Padding="14" CornerRadius="10">
-                    <Grid>
-                        <TextBlock Text="快捷键（点击按钮后按新键绑定）" FontFamily="{StaticResource UiBoldFont}" FontSize="14" Foreground="{StaticResource CrabappleBrush}" VerticalAlignment="Center" />
-                        <Button HorizontalAlignment="Right" Content="恢复默认" Style="{StaticResource CinemaPillButtonStyle}" Click="OnResetShortcutsClicked" />
-                    </Grid>
-                    <StackPanel x:Name="ShortcutsListPanel" Spacing="6" />
+                    <!-- 分类导航列表 -->
+                    <StackPanel x:Name="SidebarNavPanel" Spacing="2" />
                 </StackPanel>
+            </ScrollViewer>
 
-                <!-- 更新与记录 -->
-                <StackPanel Spacing="10" Background="{StaticResource WingBrush}" Padding="14" CornerRadius="10">
-                    <TextBlock Text="更新与记录" FontFamily="{StaticResource UiBoldFont}" FontSize="14" Foreground="{StaticResource CrabappleBrush}" />
-                    <ToggleSwitch x:Name="AutoUpdateToggle" Header="启动时自动检查更新" Toggled="OnPrefChanged" />
-                    <Grid>
-                        <TextBlock Text="更新渠道" VerticalAlignment="Center" Foreground="{StaticResource SubtitleBrush}" />
-                        <ComboBox x:Name="UpdateChannelCombo" HorizontalAlignment="Right" Width="140" SelectionChanged="OnComboChanged">
-                            <ComboBoxItem Content="GitHub 官方" Tag="official" />
-                            <ComboBoxItem Content="ghfast 镜像" Tag="ghfast" />
-                        </ComboBox>
-                    </Grid>
-                    <Grid>
-                        <TextBlock x:Name="VersionText" Text="当前版本：dev" VerticalAlignment="Center" Foreground="{StaticResource AsideBrush}" />
-                        <Button HorizontalAlignment="Right" Content="检查更新" Style="{StaticResource CinemaPrimaryButtonStyle}" Click="OnCheckUpdateClicked" />
-                    </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,6,0,0">
-                        <Button Content="清空观看历史" Style="{StaticResource CinemaPillButtonStyle}" Click="OnClearHistoryClicked" />
-                        <Button Content="打开日志目录" Style="{StaticResource CinemaPillButtonStyle}" Click="OnOpenLogsClicked" />
+            <!-- 右侧圆角内容工作区（复刻 Win11 NavigationView 内容面板） -->
+            <Border x:Name="ContentFrame"
+                    Grid.Column="1"
+                    Background="{StaticResource Win11ContentPaneBrush}"
+                    BorderBrush="{StaticResource Win11DividerBrush}"
+                    BorderThickness="1,1,0,0"
+                    CornerRadius="8,0,0,0">
+                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto">
+                    <StackPanel x:Name="ContentRoot"
+                                MaxWidth="760"
+                                HorizontalAlignment="Stretch"
+                                Padding="24,18,24,28"
+                                Spacing="0">
+
+                        <!-- Win11 大号页面标题 -->
+                        <TextBlock x:Name="PageTitleText"
+                                   Text="播放与画质"
+                                   FontFamily="{StaticResource UiBoldFont}"
+                                   FontSize="22"
+                                   Foreground="{StaticResource Win11TextPrimaryBrush}"
+                                   Margin="0,0,0,14" />
+
+                        <!-- 搜索无结果占位 -->
+                        <StackPanel x:Name="SearchEmptyPanel"
+                                    Visibility="Collapsed"
+                                    HorizontalAlignment="Center"
+                                    Spacing="8"
+                                    Margin="0,48,0,0">
+                            <TextBlock Text="&#xE721;"
+                                       FontFamily="{StaticResource IconFont}"
+                                       FontSize="32"
+                                       Foreground="{StaticResource Win11TextSecondaryBrush}"
+                                       HorizontalAlignment="Center" />
+                            <TextBlock Text="未找到匹配的设置项"
+                                       FontFamily="{StaticResource UiMediumFont}"
+                                       FontSize="15"
+                                       Foreground="{StaticResource Win11TextPrimaryBrush}"
+                                       HorizontalAlignment="Center" />
+                            <TextBlock Text="试试输入「画质」「弹幕」「缓存」「老板键」「快捷键」"
+                                       FontSize="12"
+                                       Foreground="{StaticResource Win11TextSecondaryBrush}"
+                                       HorizontalAlignment="Center" />
+                        </StackPanel>
+
+                        <!-- ==================== 1. 播放与画质 ==================== -->
+                        <StackPanel x:Name="PagePlayback" Spacing="4">
+                            <TextBlock x:Name="HdrPlaybackVideo" Text="画质与解码" Style="{StaticResource Win11SectionHeaderStyle}" Margin="2,0,0,6" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="画质增强引擎 影院精修 极致超清 极速省电 渲染管线 去色带 gpu">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE7F4;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="画质增强引擎" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="16-bit 浮点管线与暗场去色带，切换即刻生效" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="VideoPresetCombo" Grid.Column="2" Width="152" VerticalAlignment="Center" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem Content="影院精修 (推荐)" Tag="cinema" />
+                                        <ComboBoxItem Content="极致超清" Tag="ultra" />
+                                        <ComboBoxItem Content="极速省电" Tag="eco" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="默认清晰度 分辨率 自动 1080p 720p 480p 画质">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE714;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="默认清晰度" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="优先拉取的片源清晰度档位，网络波动可随时降档" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="QualityCombo" Grid.Column="2" Width="152" VerticalAlignment="Center" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem Content="自动" />
+                                        <ComboBoxItem Content="1080P" />
+                                        <ComboBoxItem Content="720P" />
+                                        <ComboBoxItem Content="480P" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <TextBlock x:Name="HdrPlaybackBehavior" Text="播放行为" Style="{StaticResource Win11SectionHeaderStyle}" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="自动播放下一集 连播 续播 播放">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE893;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="自动播放下一集" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="本集播放完毕后无缝衔接进入下一集" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="AutoNextToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="最小化时自动暂停 暂停 后台 托盘">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE769;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="最小化时自动暂停" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="窗口收起到任务栏或托盘时自动暂停播放" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="PauseOnMinToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="切集显示集号字幕卡 集数 标题卡">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE8C8;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="切集显示集号字幕卡" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="切换新剧集时在画面中央短暂浮现集号提示" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="TitleCardToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="播放时阻止息屏与休眠 防息屏 常亮 电源">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE706;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="播放时阻止息屏与休眠" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="播放期间保持显示器常亮，暂停或关闭后恢复系统策略" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="KeepAwakeToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ==================== 2. 弹幕体验 ==================== -->
+                        <StackPanel x:Name="PageDanmaku" Spacing="4" Visibility="Collapsed">
+                            <TextBlock x:Name="HdrDanmakuMain" Text="弹幕开关与样式" Style="{StaticResource Win11SectionHeaderStyle}" Margin="2,0,0,6" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="显示弹幕 实时弹幕 开关">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE8BD;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="显示实时弹幕" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="跟随倍速与长按 2× 同步滚动，自动防追尾零重叠" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="DanmakuToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="弹幕透明度 不透明度 描边 清晰度">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE790;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="弹幕不透明度" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="带双层深色描边，亮白画面下依然清晰锐利" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                        <Slider x:Name="DanmakuOpacitySlider"
+                                                Width="116"
+                                                Minimum="35"
+                                                Maximum="100"
+                                                Value="84"
+                                                Style="{StaticResource CinemaSliderStyle}"
+                                                ValueChanged="OnDanmakuOpacityChanged" />
+                                        <TextBlock x:Name="DanmakuOpacityLabel"
+                                                   Text="84%"
+                                                   Width="36"
+                                                   TextAlignment="Right"
+                                                   FontFamily="{StaticResource UiMediumFont}"
+                                                   FontSize="12"
+                                                   Foreground="{StaticResource Win11TextSecondaryBrush}"
+                                                   VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+
+                            <TextBlock x:Name="HdrDanmakuFilter" Text="智能精选与过滤" Style="{StaticResource Win11SectionHeaderStyle}" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="弹幕密度 精简 标准 密集 高赞优先 去重 刷屏">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE8FD;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="弹幕密度（高赞优先）" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="5 秒同文刷屏自动去重，满道时按点赞数精选保留" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="DanmakuDensityCombo" Grid.Column="2" Width="152" VerticalAlignment="Center" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem Content="精简 (4 道)" Tag="low" />
+                                        <ComboBoxItem Content="标准 (6 道)" Tag="normal" />
+                                        <ComboBoxItem Content="密集 (8 道)" Tag="high" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="弹幕显示区域 顶部 上半屏 遮挡">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE744;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="弹幕显示区域" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="限定弹幕安全范围，减少对人物主体和字幕的遮挡" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="DanmakuAreaCombo" Grid.Column="2" Width="136" VerticalAlignment="Center" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem Content="画面顶部 1/3" Tag="top" />
+                                        <ComboBoxItem Content="画面上半屏" Tag="half" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="过滤 捂脸 文本表情 标签 净化 弹幕">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE76E;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="过滤文本表情标签" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="自动清理 [捂脸]、[爱慕] 等方括号文字标签" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="DanmakuFilterEmojiToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ==================== 3. 窗口与操控 ==================== -->
+                        <StackPanel x:Name="PageWindow" Spacing="4" Visibility="Collapsed">
+                            <TextBlock x:Name="HdrWindowLook" Text="窗口行为" Style="{StaticResource Win11SectionHeaderStyle}" Margin="2,0,0,6" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="按片源比例自动调整窗口 窗口比例 锁定 黑边">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE799;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="按片源比例自动调整窗口" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="拖拽缩放时保持视频长宽比，贴合无黑边" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="FitWindowToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="窗口置顶 始终置顶 pin">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE718;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="窗口始终置顶" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="将播放器固定在所有桌面窗口最前方" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="AlwaysOnTopToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="关闭按钮行为 退出程序 最小化到托盘 系统托盘">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE8BB;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="关闭按钮行为" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="点击右上角关闭按钮时直接退出或常驻托盘" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="CloseActionCombo" Grid.Column="2" Width="136" VerticalAlignment="Center" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem Content="退出程序" Tag="quit" />
+                                        <ComboBoxItem Content="最小化到托盘" Tag="tray" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <TextBlock x:Name="HdrWindowInput" Text="交互与快捷隐身" Style="{StaticResource Win11SectionHeaderStyle}" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="鼠标滚轮行为 切换短剧 调节音量 滚轮">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE962;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="鼠标滚轮行为" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="在视频画面上滑动滚轮时默认执行的动作" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="WheelActionCombo" Grid.Column="2" Width="136" VerticalAlignment="Center" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem Content="切换短剧 / 集" Tag="episode" />
+                                        <ComboBoxItem Content="调节音量" Tag="volume" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="一键隐藏 老板键 全局快捷键 摸鱼 隐身">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xED1A;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="全局一键隐藏（老板键）" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="在任意应用按下立即静音并隐藏窗口与托盘图标" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <TextBox x:Name="BossKeyBox"
+                                             Grid.Column="2"
+                                             Width="136"
+                                             VerticalAlignment="Center"
+                                             PlaceholderText="Alt+`"
+                                             LostFocus="OnBossKeyLostFocus" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ==================== 4. 快捷键 ==================== -->
+                        <StackPanel x:Name="PageShortcuts" Spacing="4" Visibility="Collapsed">
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="快捷键 自定义按键 恢复默认 键盘 绑定">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE765;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="播放快捷键映射" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="点击右侧键帽后按下任意新键完成绑定，按 Esc 取消" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2"
+                                            Content="恢复默认"
+                                            Style="{StaticResource Win11SecondaryButtonStyle}"
+                                            VerticalAlignment="Center"
+                                            Click="OnResetShortcutsClicked" />
+                                </Grid>
+                            </Border>
+
+                            <TextBlock x:Name="HdrShortcutsList" Text="全部操作" Style="{StaticResource Win11SectionHeaderStyle}" />
+                            <StackPanel x:Name="ShortcutsListPanel" Spacing="4" />
+                        </StackPanel>
+
+                        <!-- ==================== 5. 缓存与网络 ==================== -->
+                        <StackPanel x:Name="PageCache" Spacing="4" Visibility="Collapsed">
+                            <!-- Win11 存储感知风格缓存概览卡 -->
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Padding="16,14" Tag="缓存目录 清理缓存 更改目录 重置设备 存储 空间 占用 离线">
+                                <StackPanel Spacing="12">
+                                    <Grid ColumnSpacing="14">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="&#xEDA2;" Style="{StaticResource Win11CardIconStyle}" />
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                            <TextBlock Text="本地视频缓存" Style="{StaticResource Win11CardTitleStyle}" />
+                                            <TextBlock x:Name="CacheSizeText" Text="正在计算缓存占用..." Style="{StaticResource Win11CardDescStyle}" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="CacheUsagePercentText"
+                                                   Grid.Column="2"
+                                                   Text="0%"
+                                                   FontFamily="{StaticResource UiBoldFont}"
+                                                   FontSize="13"
+                                                   Foreground="{StaticResource CrabappleBrush}"
+                                                   VerticalAlignment="Center" />
+                                    </Grid>
+
+                                    <!-- Win11 存储占用条 -->
+                                    <ProgressBar x:Name="CacheUsageBar"
+                                                 Minimum="0"
+                                                 Maximum="100"
+                                                 Value="0"
+                                                 Foreground="{StaticResource CrabappleBrush}"
+                                                 Background="#22FFFFFF" />
+
+                                    <TextBlock x:Name="CachePathText"
+                                               FontSize="12"
+                                               Foreground="{StaticResource Win11TextSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Button Grid.Column="0" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnChangeCacheDirClicked">
+                                            <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center" />
+                                                <TextBlock Text="更改目录" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Grid.Column="1" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnClearCacheClicked">
+                                            <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                <TextBlock Text="&#xE74D;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center" />
+                                                <TextBlock Text="清理缓存" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Grid.Column="2" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnResetDeviceClicked">
+                                            <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
+                                                <TextBlock Text="&#xE777;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center" />
+                                                <TextBlock Text="重置设备" FontSize="12" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
+                            <TextBlock x:Name="HdrCachePolicy" Text="弱网与预载策略" Style="{StaticResource Win11SectionHeaderStyle}" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="无缝预载集数 弱网 提前缓存 秒开">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE896;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="无缝预载集数" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="后台提前下载后续剧集，切换时实现零加载感秒开" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="PreloadCountCombo" Grid.Column="2" Width="152" VerticalAlignment="Center" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem Content="3 集 (省流)" Tag="3" />
+                                        <ComboBoxItem Content="5 集 (推荐)" Tag="5" />
+                                        <ComboBoxItem Content="8 集 (弱网)" Tag="8" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="视频缓存空间上限 1gb 2gb 4gb 8gb 容量">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE7F1;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="视频缓存空间上限" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="超过容量上限后按最近使用顺序自动清理旧分片" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="MaxCacheCombo" Grid.Column="2" Width="152" VerticalAlignment="Center" SelectionChanged="OnMaxCacheChanged">
+                                        <ComboBoxItem Content="1 GB" Tag="1024" />
+                                        <ComboBoxItem Content="2 GB (推荐)" Tag="2048" />
+                                        <ComboBoxItem Content="4 GB" Tag="4096" />
+                                        <ComboBoxItem Content="8 GB (离线)" Tag="8192" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ==================== 6. 关于与更新 ==================== -->
+                        <StackPanel x:Name="PageAbout" Spacing="4" Visibility="Collapsed">
+                            <!-- Win11 Windows Update 风格头卡 -->
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Padding="16,16" Tag="关于 检查更新 版本 gpu 硬解 ihaveapple">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Border Grid.Column="0"
+                                            Width="44"
+                                            Height="44"
+                                            CornerRadius="10"
+                                            Background="{StaticResource CrabappleDeepBrush}">
+                                        <TextBlock Text="&#xE714;"
+                                                   FontFamily="{StaticResource IconFont}"
+                                                   FontSize="20"
+                                                   Foreground="{StaticResource Win11TextPrimaryBrush}"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="IHaveApple"
+                                                   FontFamily="{StaticResource UiBoldFont}"
+                                                   FontSize="16"
+                                                   Foreground="{StaticResource Win11TextPrimaryBrush}" />
+                                        <TextBlock x:Name="VersionText" Text="当前版本：dev" Style="{StaticResource Win11CardDescStyle}" />
+                                        <TextBlock x:Name="GpuBadgeText"
+                                                   Text="GPU 硬解: d3d11va"
+                                                   FontSize="11"
+                                                   Foreground="{StaticResource CrabappleBrush}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2"
+                                            Content="检查更新"
+                                            Style="{StaticResource Win11AccentButtonStyle}"
+                                            VerticalAlignment="Center"
+                                            Click="OnCheckUpdateClicked" />
+                                </Grid>
+                            </Border>
+
+                            <TextBlock x:Name="HdrAboutUpdate" Text="软件更新" Style="{StaticResource Win11SectionHeaderStyle}" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="启动时自动检查更新 自动更新 升级">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE895;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="启动时自动检查更新" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="后台静默探测新版本，支持程序内一键下载安装" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="AutoUpdateToggle" Grid.Column="2" Style="{StaticResource Win11ToggleStyle}" Toggled="OnPrefChanged" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="更新渠道 github 官方 ghfast 镜像 加速">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE774;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="更新下载渠道" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="国内直连较慢时可切换至镜像加速节点" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="UpdateChannelCombo" Grid.Column="2" Width="136" VerticalAlignment="Center" SelectionChanged="OnComboChanged">
+                                        <ComboBoxItem Content="GitHub 官方" Tag="official" />
+                                        <ComboBoxItem Content="ghfast 镜像" Tag="ghfast" />
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <TextBlock x:Name="HdrAboutData" Text="数据与诊断" Style="{StaticResource Win11SectionHeaderStyle}" />
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="清空观看历史 记录 历史">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE81C;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="观看历史记录" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="清除本地观看记录，不会影响收藏夹与视频缓存" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2"
+                                            Content="清空历史"
+                                            Style="{StaticResource Win11SecondaryButtonStyle}"
+                                            VerticalAlignment="Center"
+                                            Click="OnClearHistoryClicked" />
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Win11SettingsCardStyle}" Tag="打开日志目录 诊断 日志 app.log 排查">
+                                <Grid ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="&#xE9F9;" Style="{StaticResource Win11CardIconStyle}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                        <TextBlock Text="应用诊断日志" Style="{StaticResource Win11CardTitleStyle}" />
+                                        <TextBlock Text="在文件资源管理器中打开本地运行日志所在目录" Style="{StaticResource Win11CardDescStyle}" />
+                                    </StackPanel>
+                                    <Button Grid.Column="2"
+                                            Content="打开目录"
+                                            Style="{StaticResource Win11SecondaryButtonStyle}"
+                                            VerticalAlignment="Center"
+                                            Click="OnOpenLogsClicked" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
                     </StackPanel>
-                </StackPanel>
-
-            </StackPanel>
-        </ScrollViewer>
+                </ScrollViewer>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

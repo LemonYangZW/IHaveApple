@@ -162,4 +162,133 @@
         <Setter Property="MinHeight" Value="18" />
     </Style>
 
+    <!-- ================================================================ -->
+    <!-- Windows 11 Fluent Design 2 (Dark) 设置页令牌与原生卡片控件样式      -->
+    <!-- ================================================================ -->
+    <SolidColorBrush x:Key="Win11CanvasBrush" Color="#FF202020" />
+    <SolidColorBrush x:Key="Win11ContentPaneBrush" Color="#FF242424" />
+    <SolidColorBrush x:Key="Win11CardBrush" Color="#FF2B2B2B" />
+    <SolidColorBrush x:Key="Win11CardHoverBrush" Color="#FF323232" />
+    <SolidColorBrush x:Key="Win11CardBorderBrush" Color="#17FFFFFF" />
+    <SolidColorBrush x:Key="Win11SubtleHoverBrush" Color="#12FFFFFF" />
+    <SolidColorBrush x:Key="Win11SubtleSelectedBrush" Color="#17FFFFFF" />
+    <SolidColorBrush x:Key="Win11ControlFillBrush" Color="#14FFFFFF" />
+    <SolidColorBrush x:Key="Win11ControlHoverBrush" Color="#1FFFFFFF" />
+    <SolidColorBrush x:Key="Win11ControlPressedBrush" Color="#0DFFFFFF" />
+    <SolidColorBrush x:Key="Win11ControlBorderBrush" Color="#1EFFFFFF" />
+    <SolidColorBrush x:Key="Win11TextPrimaryBrush" Color="#FFFFFFFF" />
+    <SolidColorBrush x:Key="Win11TextSecondaryBrush" Color="#FFA8A8A8" />
+    <SolidColorBrush x:Key="Win11DividerBrush" Color="#14FFFFFF" />
+
+    <!-- ToggleSwitch 选中态与悬浮态使用海棠红主题色（与 Win11 强调色一致） -->
+    <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="{StaticResource CrabappleColor}" />
+    <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#FFF05A7E" />
+    <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="{StaticResource CrabappleDeepColor}" />
+
+    <!-- Win11 标准 SettingsCard 容器 -->
+    <Style x:Key="Win11SettingsCardStyle" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource Win11CardBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Win11CardBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Padding" Value="16,12" />
+        <Setter Property="MinHeight" Value="62" />
+    </Style>
+
+    <!-- Win11 设置分组小标题 -->
+    <Style x:Key="Win11SectionHeaderStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource UiBoldFont}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Foreground" Value="{StaticResource Win11TextPrimaryBrush}" />
+        <Setter Property="Margin" Value="2,14,0,6" />
+    </Style>
+
+    <!-- Win11 卡片图标 -->
+    <Style x:Key="Win11CardIconStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource IconFont}" />
+        <Setter Property="FontSize" Value="17" />
+        <Setter Property="Foreground" Value="#FFE6E6E6" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="Width" Value="24" />
+        <Setter Property="TextAlignment" Value="Center" />
+    </Style>
+
+    <!-- Win11 卡片主标题 -->
+    <Style x:Key="Win11CardTitleStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource UiMediumFont}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Foreground" Value="{StaticResource Win11TextPrimaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Win11 卡片副标题/说明 -->
+    <Style x:Key="Win11CardDescStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{StaticResource Win11TextSecondaryBrush}" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+
+    <!-- Win11 右对齐开关（无 Header，严格 44px 轨道宽右边缘齐平） -->
+    <Style x:Key="Win11ToggleStyle" TargetType="ToggleSwitch">
+        <Setter Property="OnContent" Value="" />
+        <Setter Property="OffContent" Value="" />
+        <Setter Property="MinWidth" Value="44" />
+        <Setter Property="Width" Value="44" />
+        <Setter Property="Margin" Value="0" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+        <Setter Property="HorizontalAlignment" Value="Right" />
+    </Style>
+
+    <!-- Win11 标准次要按钮 -->
+    <Style x:Key="Win11SecondaryButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="{StaticResource Win11ControlFillBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource Win11TextPrimaryBrush}" />
+        <Setter Property="BorderBrush" Value="{StaticResource Win11ControlBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="12,5" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+        <Setter Property="FontSize" Value="13" />
+    </Style>
+
+    <!-- Win11 强调主按钮 -->
+    <Style x:Key="Win11AccentButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="{StaticResource CrabappleDeepBrush}" />
+        <Setter Property="Foreground" Value="{StaticResource Win11TextPrimaryBrush}" />
+        <Setter Property="BorderBrush" Value="#26FFFFFF" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Padding" Value="14,5" />
+        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="FontFamily" Value="{StaticResource UiMediumFont}" />
+        <Setter Property="FontSize" Value="13" />
+    </Style>
+
+    <!-- Win11 键盘键帽按钮 -->
+    <Style x:Key="Win11KeycapButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="#FF333333" />
+        <Setter Property="Foreground" Value="{StaticResource Win11TextPrimaryBrush}" />
+        <Setter Property="BorderBrush" Value="#38FFFFFF" />
+        <Setter Property="BorderThickness" Value="1,1,1,2" />
+        <Setter Property="CornerRadius" Value="5" />
+        <Setter Property="Padding" Value="12,4" />
+        <Setter Property="MinWidth" Value="68" />
+        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="FontFamily" Value="{StaticResource UiMediumFont}" />
+        <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <!-- Win11 返回按钮（36×32，4px 圆角） -->
+    <Style x:Key="Win11BackButtonStyle" TargetType="Button" BasedOn="{StaticResource CinemaIconButtonStyle}">
+        <Setter Property="Width" Value="36" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="FontSize" Value="13" />
+        <Setter Property="Foreground" Value="{StaticResource Win11TextPrimaryBrush}" />
+    </Style>
+
 </ResourceDictionary>
