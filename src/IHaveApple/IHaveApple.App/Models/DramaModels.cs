@@ -420,6 +420,9 @@ public sealed class SeriesDetailResponse
     [JsonPropertyName("description")]
     public string Description { get; set; } = "";
 
+    [JsonPropertyName("cover_url")]
+    public string CoverUrl { get; set; } = "";
+
     [JsonPropertyName("episode_count")]
     public int EpisodeCount { get; set; }
 
@@ -506,6 +509,9 @@ public sealed class RankEntry
 
     [JsonPropertyName("title")]
     public string Title { get; set; } = "";
+
+    [JsonPropertyName("cover_url")]
+    public string CoverUrl { get; set; } = "";
 
     [JsonPropertyName("score")]
     public string Score { get; set; } = "";
@@ -606,6 +612,9 @@ public sealed class NewReleaseItem
     [JsonPropertyName("description")]
     public string Description { get; set; } = "";
 
+    [JsonPropertyName("cover_url")]
+    public string CoverUrl { get; set; } = "";
+
     [JsonPropertyName("episode_count")]
     public int EpisodeCount { get; set; }
 
@@ -677,6 +686,9 @@ public sealed class PersonWorkItem
 
     [JsonPropertyName("description")]
     public string Description { get; set; } = "";
+
+    [JsonPropertyName("cover_url")]
+    public string CoverUrl { get; set; } = "";
 
     [JsonPropertyName("episode_count")]
     public int EpisodeCount { get; set; }

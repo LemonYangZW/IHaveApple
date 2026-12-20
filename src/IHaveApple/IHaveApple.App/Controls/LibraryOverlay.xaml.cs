@@ -571,6 +571,7 @@ public sealed partial class LibraryOverlay : UserControl
                     {
                         Id = it.SeriesId,
                         Title = it.Title,
+                        CoverUrl = it.CoverUrl,
                         EpisodeCount = it.EpisodeCount
                     };
                     var meta = string.Join(" · ", new[] { it.Score, it.EpisodeCount > 0 ? $"共 {it.EpisodeCount} 集" : "" }
@@ -670,6 +671,7 @@ public sealed partial class LibraryOverlay : UserControl
                     Id = w.SeriesId,
                     Title = w.Title,
                     Description = w.Description,
+                    CoverUrl = w.CoverUrl,
                     EpisodeCount = w.EpisodeCount
                 };
                 var metaParts = new List<string>();
@@ -883,6 +885,7 @@ public sealed partial class LibraryOverlay : UserControl
                     Id = nr.SeriesId,
                     Title = nr.Title,
                     Description = nr.Description,
+                    CoverUrl = nr.CoverUrl,
                     EpisodeCount = nr.EpisodeCount
                 };
                 return BuildDramaCard(d, meta, resumeMode: false, onRemove: null, clickable: nr.Online);
@@ -937,6 +940,7 @@ public sealed partial class LibraryOverlay : UserControl
     private void PopulateHistory()
     {
         if (_settings is null) return;
+        ResetLoadToken();
         var list = _settings.GetHistoryList();
         if (list.Count == 0)
         {
@@ -964,6 +968,7 @@ public sealed partial class LibraryOverlay : UserControl
     private void PopulateFavorites()
     {
         if (_settings is null) return;
+        ResetLoadToken();
         if (_settings.State.Favorites.Count == 0)
         {
             ShowHint("还没有收藏的短剧，播放时点星标即可收藏");
@@ -1007,41 +1012,13 @@ public sealed partial class LibraryOverlay : UserControl
         var uiMed = (FontFamily)Application.Current.Resources["UiMediumFont"];
         var uiFont = (FontFamily)Application.Current.Resources["UiFont"];
 
-        var cardGrid = new Grid { ColumnSpacing = 12, Padding = new Thickness(12, 10, 12, 10) };
-        cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+        var cardGrid = new Grid { ColumnSpacing = 12, Padding = new Thickness(10, 10, 12, 10) };
+        cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(54) });
         cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         if (onRemove is not null)
             cardGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        var coverBox = new Grid
-        {
-            Width = 48,
-            Height = 64,
-            CornerRadius = new CornerRadius(5),
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0, 0),
-                EndPoint = new Windows.Foundation.Point(1, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = ParseColor(drama.FallbackGradientStart), Offset = 0 },
-                    new GradientStop { Color = ParseColor(drama.FallbackGradientEnd), Offset = 1 }
-                }
-            }
-        };
-        coverBox.Children.Add(new TextBlock
-        {
-            Text = string.IsNullOrWhiteSpace(drama.Title) ? "剧" : drama.Title[..1],
-            FontFamily = uiMed,
-            FontSize = 18,
-            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF)),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        if (!string.IsNullOrWhiteSpace(drama.LocalCoverPath) && Uri.TryCreate(drama.LocalCoverPath, UriKind.Absolute, out var uri))
-        {
-            coverBox.Children.Add(new Image { Source = new BitmapImage(uri), Stretch = Stretch.UniformToFill });
-        }
+        var coverBox = BuildPosterBox(54, 76, drama, uiMed);
         Grid.SetColumn(coverBox, 0);
         cardGrid.Children.Add(coverBox);
 
@@ -1121,14 +1098,19 @@ public sealed partial class LibraryOverlay : UserControl
         var uiBold = (FontFamily)Application.Current.Resources["UiBoldFont"];
         var uiMed = (FontFamily)Application.Current.Resources["UiMediumFont"];
 
-        var grid = new Grid { ColumnSpacing = 12, Padding = new Thickness(12, 10, 12, 10) };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
+        var grid = new Grid { ColumnSpacing = 10, Padding = new Thickness(10, 8, 12, 8) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var badge = BuildRankNumberBadge(pos, uiBold);
         Grid.SetColumn(badge, 0);
         grid.Children.Add(badge);
+
+        var poster = BuildPosterBox(46, 64, drama, uiMed);
+        Grid.SetColumn(poster, 1);
+        grid.Children.Add(poster);
 
         var info = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         info.Children.Add(new TextBlock
@@ -1150,7 +1132,7 @@ public sealed partial class LibraryOverlay : UserControl
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
         }
-        Grid.SetColumn(info, 1);
+        Grid.SetColumn(info, 2);
         grid.Children.Add(info);
 
         if (!string.IsNullOrWhiteSpace(changeText))
@@ -1172,7 +1154,7 @@ public sealed partial class LibraryOverlay : UserControl
                     Foreground = new SolidColorBrush(tagColor)
                 }
             };
-            Grid.SetColumn(tag, 2);
+            Grid.SetColumn(tag, 3);
             grid.Children.Add(tag);
         }
 
@@ -1228,9 +1210,11 @@ public sealed partial class LibraryOverlay : UserControl
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         });
-        if (!string.IsNullOrWhiteSpace(entry.AvatarUrl) && Uri.TryCreate(entry.AvatarUrl, UriKind.Absolute, out var uri))
+        var avatarImg = new Image { Stretch = Stretch.UniformToFill };
+        avatarGrid.Children.Add(avatarImg);
+        if (!string.IsNullOrWhiteSpace(entry.AvatarUrl))
         {
-            avatarGrid.Children.Add(new Image { Source = new BitmapImage(uri), Stretch = Stretch.UniformToFill });
+            AttachImageAsync(avatarImg, $"actor_{entry.UserId}", entry.AvatarUrl, null);
         }
         avatarBorder.Child = avatarGrid;
         Grid.SetColumn(avatarBorder, 1);
@@ -1285,6 +1269,65 @@ public sealed partial class LibraryOverlay : UserControl
         };
         btn.Click += (_, _) => OpenActorProfile(entry.UserId, entry.Actor);
         return btn;
+    }
+
+    private Grid BuildPosterBox(double width, double height, DramaItem drama, FontFamily uiMed)
+    {
+        var coverBox = new Grid
+        {
+            Width = width,
+            Height = height,
+            CornerRadius = new CornerRadius(5),
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0),
+                EndPoint = new Windows.Foundation.Point(1, 1),
+                GradientStops =
+                {
+                    new GradientStop { Color = ParseColor(drama.FallbackGradientStart), Offset = 0 },
+                    new GradientStop { Color = ParseColor(drama.FallbackGradientEnd), Offset = 1 }
+                }
+            }
+        };
+        coverBox.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(drama.Title) ? "剧" : drama.Title[..1],
+            FontFamily = uiMed,
+            FontSize = Math.Max(14, width * 0.34),
+            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0x75, 0xFF, 0xFF, 0xFF)),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        var img = new Image { Stretch = Stretch.UniformToFill };
+        coverBox.Children.Add(img);
+        if (!string.IsNullOrWhiteSpace(drama.Id))
+        {
+            AttachImageAsync(img, drama.Id, drama.CoverUrl, drama.Id);
+        }
+        return coverBox;
+    }
+
+    private void AttachImageAsync(Image target, string cacheKey, string? coverUrl, string? seriesIdForFallback)
+    {
+        if (_api is null) return;
+        var cached = _api.TryGetCachedPosterUri(cacheKey);
+        if (!string.IsNullOrEmpty(cached) && Uri.TryCreate(cached, UriKind.Absolute, out var cachedUri))
+        {
+            target.Source = new BitmapImage(cachedUri);
+            return;
+        }
+
+        var token = _loadCts?.Token ?? CancellationToken.None;
+        _ = Task.Run(async () =>
+        {
+            var resolved = await _api.ResolvePosterAsync(cacheKey, coverUrl, seriesIdForFallback, token);
+            if (string.IsNullOrEmpty(resolved) || token.IsCancellationRequested) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!token.IsCancellationRequested && Uri.TryCreate(resolved, UriKind.Absolute, out var uri))
+                    target.Source = new BitmapImage(uri);
+            });
+        });
     }
 
     private static Border BuildRankNumberBadge(int pos, FontFamily boldFont)

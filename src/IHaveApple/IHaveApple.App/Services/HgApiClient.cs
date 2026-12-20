@@ -36,7 +36,8 @@ public sealed class HgApiClient : IDisposable
     private readonly ConcurrentDictionary<string, SeriesDetailResponse> _seriesDetailCache = new();
     private readonly ConcurrentDictionary<string, RecommendResponse> _recommendCache = new();
     private readonly ConcurrentDictionary<string, List<FilterRowItem>> _filterPanelCache = new();
-    private readonly SemaphoreSlim _coverSem = new(4, 4);
+    private readonly ConcurrentDictionary<string, Task<string?>> _inflightPosters = new();
+    private readonly SemaphoreSlim _coverSem = new(6, 6);
     private HotSearchResponse? _hotSearchCache;
     private DateTime _hotSearchCachedAt;
     private CancellationTokenSource? _preloadCts;
@@ -452,27 +453,75 @@ public sealed class HgApiClient : IDisposable
         return await _http.GetFromJsonAsync(url, AppJsonContext.Default.PersonWorkPageResponse, ct);
     }
 
-    public async Task<string?> DownloadImageToCacheAsync(string cacheKey, string url, CancellationToken ct = default)
+    /// <summary>0ms 同步检查本地已解码的海报缓存路径。</summary>
+    public string? TryGetCachedPosterUri(string cacheKey)
     {
-        if (string.IsNullOrWhiteSpace(url)) return null;
-        Directory.CreateDirectory(CoverCacheDir);
-        var local = Path.Combine(CoverCacheDir, $"{SanitizeFileName(cacheKey)}.img");
-        if (File.Exists(local) && new FileInfo(local).Length > 512)
-            return new Uri(local).AbsoluteUri;
+        if (string.IsNullOrWhiteSpace(cacheKey)) return null;
+        var jpg = Path.Combine(CoverCacheDir, $"{SanitizeFileName(cacheKey)}.jpg");
+        if (File.Exists(jpg) && new FileInfo(jpg).Length > 512)
+            return new Uri(jpg).AbsoluteUri;
+        return null;
+    }
+
+    /// <summary>
+    /// 高可用海报解析与本地缓存：
+    /// 1) 命中本地 cache/covers/{key}.jpg 直接 0ms 返回；
+    /// 2) 若缺失 coverUrl 且提供了 seriesId，自动查 /v1/series/{id} 补齐官方海报链接；
+    /// 3) 下载后经 CoverImageDecoder 自动把 HEIC 转码为标准 JPEG 并落盘（同 key 并发去重）。
+    /// </summary>
+    public Task<string?> ResolvePosterAsync(string cacheKey, string? coverUrl, string? seriesIdForFallback = null, CancellationToken ct = default)
+    {
+        var existing = TryGetCachedPosterUri(cacheKey);
+        if (existing is not null)
+            return Task.FromResult<string?>(existing);
+
+        return _inflightPosters.GetOrAdd(cacheKey, _ => ResolvePosterCoreAsync(cacheKey, coverUrl, seriesIdForFallback));
+    }
+
+    private async Task<string?> ResolvePosterCoreAsync(string cacheKey, string? coverUrl, string? seriesIdForFallback)
+    {
         try
         {
-            using var resp = await _http.GetAsync(url, ct);
-            if (!resp.IsSuccessStatusCode) return null;
-            var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-            if (!IsStandardWebImage(bytes)) return null;
-            await File.WriteAllBytesAsync(local, bytes, ct);
-            return new Uri(local).AbsoluteUri;
+            var url = coverUrl?.Trim() ?? "";
+            if (string.IsNullOrEmpty(url) && !string.IsNullOrWhiteSpace(seriesIdForFallback))
+            {
+                var detail = await GetSeriesDetailAsync(seriesIdForFallback);
+                if (!string.IsNullOrWhiteSpace(detail?.CoverUrl))
+                    url = detail.CoverUrl;
+            }
+            if (string.IsNullOrEmpty(url)) return null;
+
+            await _coverSem.WaitAsync();
+            try
+            {
+                var target = Path.Combine(CoverCacheDir, $"{SanitizeFileName(cacheKey)}.jpg");
+                if (File.Exists(target) && new FileInfo(target).Length > 512)
+                    return new Uri(target).AbsoluteUri;
+
+                using var resp = await _http.GetAsync(url);
+                if (!resp.IsSuccessStatusCode) return null;
+                var bytes = await resp.Content.ReadAsByteArrayAsync();
+                if (await CoverImageDecoder.SaveAsDecodableImageAsync(bytes, target, CancellationToken.None))
+                    return new Uri(target).AbsoluteUri;
+                return null;
+            }
+            finally
+            {
+                _coverSem.Release();
+            }
         }
         catch
         {
             return null;
         }
+        finally
+        {
+            _inflightPosters.TryRemove(cacheKey, out _);
+        }
     }
+
+    public Task<string?> DownloadImageToCacheAsync(string cacheKey, string url, CancellationToken ct = default)
+        => ResolvePosterAsync(cacheKey, url, null, ct);
 
     public static string FormatCount(long count)
     {
