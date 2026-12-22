@@ -13,8 +13,8 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- 顶栏：Windows 11 一体化返回 + 标题 + 实时搜索框 -->
-        <Grid Grid.Row="0" Height="48" Padding="10,6,12,6" ColumnSpacing="10">
+        <!-- 顶栏：Windows 11 一体化返回 + 标题 + 窗口拖拽区 + 实时搜索框 -->
+        <Grid x:Name="TopBarGrid" Grid.Row="0" Height="48" Padding="10,6,12,6" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
@@ -26,7 +26,8 @@
                         Content="&#xE72B;"
                         ToolTipService.ToolTip="返回播放 (Esc)"
                         Click="OnBackClicked" />
-                <TextBlock Text="&#xE713;"
+                <TextBlock x:Name="TopBarIcon"
+                           Text="&#xE713;"
                            FontFamily="{StaticResource IconFont}"
                            FontSize="15"
                            Foreground="{StaticResource CrabappleBrush}"
@@ -39,14 +40,17 @@
                            VerticalAlignment="Center" />
             </StackPanel>
 
+            <!-- 中间：设置页打开时接管窗口拖拽区，避免遮挡返回键和搜索框 -->
+            <Grid x:Name="SettingsDragRegion" Grid.Column="1" Background="Transparent" />
+
             <!-- Win11 设置搜索框 -->
             <Grid Grid.Column="2" VerticalAlignment="Center">
                 <TextBox x:Name="SettingsSearchBox"
                          Width="200"
-                         Height="32"
+                         Height="30"
                          PlaceholderText="查找设置"
-                         FontSize="13"
-                         Padding="10,4,28,4"
+                         FontSize="12"
+                         Padding="10,4,26,4"
                          CornerRadius="4"
                          TextChanged="OnSearchTextChanged" />
                 <TextBlock Text="&#xE721;"
@@ -55,21 +59,18 @@
                            Foreground="{StaticResource Win11TextSecondaryBrush}"
                            HorizontalAlignment="Right"
                            VerticalAlignment="Center"
-                           Margin="0,0,10,0"
+                           Margin="0,0,9,0"
                            IsHitTestVisible="False" />
             </Grid>
         </Grid>
 
-        <!-- 窄窗模式（< 660 DIP）：顶部 Windows 11 紧凑分类胶囊导航条 -->
-        <ScrollViewer x:Name="CompactNavScroll"
-                      Grid.Row="1"
-                      Visibility="Collapsed"
-                      HorizontalScrollBarVisibility="Hidden"
-                      VerticalScrollBarVisibility="Disabled"
-                      HorizontalScrollMode="Auto"
-                      Padding="10,0,10,8">
-            <StackPanel x:Name="CompactNavPanel" Orientation="Horizontal" Spacing="4" />
-        </ScrollViewer>
+        <!-- 窄窗模式（< 720 DIP）：自适应 1×6 或 2×3 分类导航网格（全部分类一屏直达，无需横滑） -->
+        <Border x:Name="CompactNavContainer"
+                Grid.Row="1"
+                Visibility="Collapsed"
+                Padding="10,0,10,6">
+            <Grid x:Name="CompactNavGrid" ColumnSpacing="4" RowSpacing="4" />
+        </Border>
 
         <!-- 主体双栏区：左侧 Win11 NavigationView 侧边栏 + 右侧圆角内容页 -->
         <Grid Grid.Row="2">
@@ -81,6 +82,8 @@
             <!-- 左侧 Win11 导航栏（宽屏显示） -->
             <ScrollViewer x:Name="SidebarPane"
                           Grid.Column="0"
+                          HorizontalScrollMode="Disabled"
+                          HorizontalScrollBarVisibility="Disabled"
                           VerticalScrollBarVisibility="Auto"
                           Padding="10,2,10,16">
                 <StackPanel Spacing="12">
@@ -127,7 +130,10 @@
                     BorderBrush="{StaticResource Win11DividerBrush}"
                     BorderThickness="1,1,0,0"
                     CornerRadius="8,0,0,0">
-                <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto">
+                <ScrollViewer x:Name="ContentScroll"
+                              HorizontalScrollMode="Disabled"
+                              HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
                     <StackPanel x:Name="ContentRoot"
                                 MaxWidth="760"
                                 HorizontalAlignment="Stretch"
@@ -308,15 +314,20 @@
                                         <TextBlock Text="弹幕不透明度" Style="{StaticResource Win11CardTitleStyle}" />
                                         <TextBlock Text="带双层深色描边，亮白画面下依然清晰锐利" Style="{StaticResource Win11CardDescStyle}" />
                                     </StackPanel>
-                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <Grid x:Name="DanmakuOpacityPanel" Grid.Column="2" Width="162" ColumnSpacing="10" VerticalAlignment="Center">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
                                         <Slider x:Name="DanmakuOpacitySlider"
-                                                Width="116"
+                                                Grid.Column="0"
                                                 Minimum="35"
                                                 Maximum="100"
                                                 Value="84"
                                                 Style="{StaticResource CinemaSliderStyle}"
                                                 ValueChanged="OnDanmakuOpacityChanged" />
                                         <TextBlock x:Name="DanmakuOpacityLabel"
+                                                   Grid.Column="1"
                                                    Text="84%"
                                                    Width="36"
                                                    TextAlignment="Right"
@@ -324,7 +335,7 @@
                                                    FontSize="12"
                                                    Foreground="{StaticResource Win11TextSecondaryBrush}"
                                                    VerticalAlignment="Center" />
-                                    </StackPanel>
+                                    </Grid>
                                 </Grid>
                             </Border>
 
@@ -548,25 +559,25 @@
                                                Foreground="{StaticResource Win11TextSecondaryBrush}"
                                                TextWrapping="Wrap" />
 
-                                    <Grid ColumnSpacing="8">
+                                    <Grid x:Name="CacheActionsGrid" ColumnSpacing="8" RowSpacing="6">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <Button Grid.Column="0" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnChangeCacheDirClicked">
+                                        <Button x:Name="CacheDirBtn" Grid.Column="0" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnChangeCacheDirClicked">
                                             <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
                                                 <TextBlock Text="&#xE8B7;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center" />
                                                 <TextBlock Text="更改目录" FontSize="12" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
-                                        <Button Grid.Column="1" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnClearCacheClicked">
+                                        <Button x:Name="CacheClearBtn" Grid.Column="1" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnClearCacheClicked">
                                             <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
                                                 <TextBlock Text="&#xE74D;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center" />
                                                 <TextBlock Text="清理缓存" FontSize="12" VerticalAlignment="Center" />
                                             </StackPanel>
                                         </Button>
-                                        <Button Grid.Column="2" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnResetDeviceClicked">
+                                        <Button x:Name="CacheResetBtn" Grid.Column="2" Style="{StaticResource Win11SecondaryButtonStyle}" HorizontalAlignment="Stretch" Padding="6,5" Click="OnResetDeviceClicked">
                                             <StackPanel Orientation="Horizontal" Spacing="5" HorizontalAlignment="Center">
                                                 <TextBlock Text="&#xE777;" FontFamily="{StaticResource IconFont}" FontSize="12" VerticalAlignment="Center" />
                                                 <TextBlock Text="重置设备" FontSize="12" VerticalAlignment="Center" />

@@ -35,7 +35,7 @@ public sealed class MpvPlayerService : IDisposable
     private double _lastScaleX = 1.0;
     private double _lastScaleY = 1.0;
     private long _loadGeneration;
-    private bool _firstFrameSignaled;
+    private volatile bool _firstFrameSignaled;
     private VideoQualityPreset _activePreset = VideoQualityPreset.Cinema;
 
     public double Position { get; private set; }
@@ -363,6 +363,10 @@ public sealed class MpvPlayerService : IDisposable
                 case LibMpvNative.MpvEventShutdown:
                     _running = false;
                     return;
+
+                case LibMpvNative.MpvEventStartFile:
+                    _firstFrameSignaled = false;
+                    break;
 
                 case LibMpvNative.MpvEventPlaybackRestart:
                 case LibMpvNative.MpvEventVideoReconfig:

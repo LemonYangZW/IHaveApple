@@ -835,19 +835,18 @@ func (a *app) handlePrewarm(w http.ResponseWriter, r *http.Request) {
 	epID := r.PathValue("episodeID")
 	def := r.URL.Query().Get("definition")
 
-	// 指定了清晰度时先查本地状态：已落盘 / 正在落盘都不必再向上游解析，客户端可以放心轮询
-	if def != "" {
-		if a.cacheReady(epID, def) {
-			writeJSON(w, 200, map[string]any{"episode_id": epID, "definition": def, "state": "ready"})
-			return
-		}
-		a.mu.Lock()
-		busy := a.warming[a.cachePath(epID, def)]
-		a.mu.Unlock()
-		if busy {
-			writeJSON(w, 202, map[string]any{"episode_id": epID, "definition": def, "state": "warming"})
-			return
-		}
+	// 先查本地状态（含 def="" 时的默认清晰度）：已落盘 / 正在预热都不再向上游重复解析
+	effectiveDef := def
+	if effectiveDef == "" {
+		effectiveDef = *quality
+	}
+	if effectiveDef != "" && a.cacheReady(epID, effectiveDef) {
+		writeJSON(w, 200, map[string]any{"episode_id": epID, "definition": effectiveDef, "state": "ready"})
+		return
+	}
+	if warmingDef, ok := a.isWarming(epID, def); ok {
+		writeJSON(w, 202, map[string]any{"episode_id": epID, "definition": warmingDef, "state": "warming"})
+		return
 	}
 
 	pb, st, key, err := a.resolve(r.Context(), epID, def)
@@ -860,8 +859,32 @@ func (a *app) handlePrewarm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"episode_id": epID, "definition": st.Definition, "state": "ready"})
 		return
 	}
-	go a.fillCacheBackground(epID, st.Definition, st.URL, key)
+	a.startFillCacheBackground(epID, st.Definition, st.URL, key)
 	writeJSON(w, 202, map[string]any{"episode_id": epID, "definition": st.Definition, "state": "warming", "duration_seconds": pb.DurationSeconds})
+}
+
+func (a *app) isWarming(epID, def string) (string, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if def != "" {
+		if a.warming[a.cachePath(epID, def)] {
+			return def, true
+		}
+		return "", false
+	}
+	if *quality != "" && a.warming[a.cachePath(epID, *quality)] {
+		return *quality, true
+	}
+	prefix := filepath.Join(a.cache, epID+"_")
+	for p, busy := range a.warming {
+		if busy && strings.HasPrefix(p, prefix) && strings.HasSuffix(p, ".mp4") {
+			d := strings.TrimSuffix(strings.TrimPrefix(p, prefix), ".mp4")
+			if d != "" {
+				return d, true
+			}
+		}
+	}
+	return "", false
 }
 
 // handleCacheIndex 瞬间返回本地所有已缓存分集清单，供客户端离线/弱网零延迟直播。
@@ -1017,14 +1040,64 @@ func (a *app) downloadAndDecryptPureGo(ctx context.Context, upstream, key, tmp s
 	return nil
 }
 
+func (a *app) beginWarming(final string) (chan struct{}, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.warming[final] {
+		return nil, false
+	}
+	done := make(chan struct{})
+	a.warming[final] = true
+	a.warmingDone[final] = done
+	return done, true
+}
+
+func (a *app) endWarming(final string, done chan struct{}) {
+	a.mu.Lock()
+	delete(a.warming, final)
+	delete(a.warmingDone, final)
+	close(done)
+	a.mu.Unlock()
+}
+
+// startFillCacheBackground 同步登记 warming 后再投递后台 goroutine，杜绝排队期重复预热与重复上游解析。
+func (a *app) startFillCacheBackground(epID, def, upstream, key string) {
+	if a.cacheReady(epID, def) {
+		return
+	}
+	final := a.cachePath(epID, def)
+	done, ok := a.beginWarming(final)
+	if !ok {
+		return
+	}
+	go func() {
+		defer a.endWarming(final, done)
+		a.prewarmSem <- struct{}{}
+		defer func() { <-a.prewarmSem }()
+		if a.cacheReady(epID, def) {
+			return
+		}
+		a.fillCacheBody(epID, def, upstream, key, final)
+	}()
+}
+
 // fillCacheBackground 后台低优先级预热（受 prewarmSem 限流，不抢占当前播放带宽）。
 func (a *app) fillCacheBackground(epID, def, upstream, key string) {
 	if a.cacheReady(epID, def) {
 		return
 	}
+	final := a.cachePath(epID, def)
+	done, ok := a.beginWarming(final)
+	if !ok {
+		return
+	}
+	defer a.endWarming(final, done)
 	a.prewarmSem <- struct{}{}
 	defer func() { <-a.prewarmSem }()
-	a.fillCache(epID, def, upstream, key)
+	if a.cacheReady(epID, def) {
+		return
+	}
+	a.fillCacheBody(epID, def, upstream, key, final)
 }
 
 // fillCache 后台把整集解密并落盘为普通 mp4（支持任意 seek）。
@@ -1033,23 +1106,15 @@ func (a *app) fillCache(epID, def, upstream, key string) {
 	if a.cacheReady(epID, def) {
 		return
 	}
-	a.mu.Lock()
-	if a.warming[final] {
-		a.mu.Unlock()
+	done, ok := a.beginWarming(final)
+	if !ok {
 		return
 	}
-	done := make(chan struct{})
-	a.warming[final] = true
-	a.warmingDone[final] = done
-	a.mu.Unlock()
-	defer func() {
-		a.mu.Lock()
-		delete(a.warming, final)
-		delete(a.warmingDone, final)
-		close(done)
-		a.mu.Unlock()
-	}()
+	defer a.endWarming(final, done)
+	a.fillCacheBody(epID, def, upstream, key, final)
+}
 
+func (a *app) fillCacheBody(epID, def, upstream, key, final string) {
 	tmp := final + ".part"
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()

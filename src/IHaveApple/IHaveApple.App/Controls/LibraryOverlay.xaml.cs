@@ -68,7 +68,7 @@ public sealed partial class LibraryOverlay : UserControl
 
     public bool IsOpen => RootGrid.Visibility == Visibility.Visible;
 
-    public event Action<DramaItem, bool>? DramaSelected; // (drama, resumeFullSeries)
+    public event Action<DramaItem, bool>? DramaSelected; // (drama, enterFullSeries)
     public event Action? CloseRequested;
 
     public LibraryOverlay()
@@ -433,7 +433,7 @@ public sealed partial class LibraryOverlay : UserControl
                 Title = item.Title,
                 EpisodeCount = item.EpisodeCount,
                 CoverUrl = item.CoverUrl
-            }, false);
+            }, true);
         }
         else
         {
@@ -1085,7 +1085,7 @@ public sealed partial class LibraryOverlay : UserControl
             IsEnabled = clickable
         };
         if (clickable)
-            btn.Click += (_, _) => DramaSelected?.Invoke(drama, resumeMode);
+            btn.Click += (_, _) => DramaSelected?.Invoke(drama, true);
         return btn;
     }
 
@@ -1169,7 +1169,7 @@ public sealed partial class LibraryOverlay : UserControl
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6)
         };
-        btn.Click += (_, _) => DramaSelected?.Invoke(drama, false);
+        btn.Click += (_, _) => DramaSelected?.Invoke(drama, true);
         return btn;
     }
 

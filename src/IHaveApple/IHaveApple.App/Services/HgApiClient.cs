@@ -641,8 +641,20 @@ public sealed class HgApiClient : IDisposable
                 {
                     var prewarmUrl = $"{OhgdProcessHost.BaseUrl}/v1/cache/prewarm/{Uri.EscapeDataString(epId)}";
                     if (!string.IsNullOrEmpty(def)) prewarmUrl += $"?definition={Uri.EscapeDataString(def)}";
-                    await _http.GetAsync(prewarmUrl, ct);
-                    await WaitForCachedAsync(epId, def, 45, ct);
+                    using var resp = await _http.GetAsync(prewarmUrl, ct);
+                    var waitDef = def;
+                    var alreadyReady = false;
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        var prewarm = await resp.Content.ReadFromJsonAsync(AppJsonContext.Default.PrewarmResponse, ct);
+                        if (prewarm is not null)
+                        {
+                            if (!string.IsNullOrEmpty(prewarm.Definition)) waitDef = prewarm.Definition;
+                            alreadyReady = string.Equals(prewarm.State, "ready", StringComparison.OrdinalIgnoreCase);
+                        }
+                    }
+                    if (!alreadyReady)
+                        await WaitForCachedAsync(epId, waitDef, 45, ct);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch { }
@@ -740,7 +752,8 @@ public sealed class HgApiClient : IDisposable
 
     public async Task<bool> WaitForCachedAsync(string episodeId, string definition, int timeoutSeconds = 35, CancellationToken ct = default)
     {
-        if (TryFindLocalCachedMp4(episodeId, definition, strict: false) is not null)
+        var strictCheck = !string.IsNullOrEmpty(definition);
+        if (TryFindLocalCachedMp4(episodeId, definition, strict: strictCheck) is not null)
             return true;
 
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
@@ -748,25 +761,50 @@ public sealed class HgApiClient : IDisposable
         if (!string.IsNullOrEmpty(definition))
             url += $"?definition={Uri.EscapeDataString(definition)}";
 
+        var tick = 0;
+        var consecutiveErrors = 0;
         while (DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
         {
-            try
+            // 优先 0ms 检测本地完整落盘文件，一旦 ohgd 完成解密重命名立刻返回
+            if (TryFindLocalCachedMp4(episodeId, definition, strict: strictCheck) is not null)
+                return true;
+
+            // 每 2 秒向 ohgd 探询一次状态（配合具体 definition 不触发上游重复解析）
+            if (tick % 5 == 0)
             {
-                var resp = await _http.GetFromJsonAsync(url, AppJsonContext.Default.PrewarmResponse, ct);
-                if (resp is not null && string.Equals(resp.State, "ready", StringComparison.OrdinalIgnoreCase))
-                    return true;
+                try
+                {
+                    var resp = await _http.GetFromJsonAsync(url, AppJsonContext.Default.PrewarmResponse, ct);
+                    consecutiveErrors = 0;
+                    if (resp is not null)
+                    {
+                        if (string.Equals(resp.State, "ready", StringComparison.OrdinalIgnoreCase))
+                            return true;
+                        if (!string.IsNullOrEmpty(resp.Definition) &&
+                            !string.Equals(definition, resp.Definition, StringComparison.OrdinalIgnoreCase))
+                        {
+                            definition = resp.Definition;
+                            strictCheck = true;
+                            url = $"{OhgdProcessHost.BaseUrl}/v1/cache/prewarm/{Uri.EscapeDataString(episodeId)}?definition={Uri.EscapeDataString(definition)}";
+                        }
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch
+                {
+                    if (++consecutiveErrors >= 3)
+                        return false;
+                }
             }
-            catch
-            {
-                return false;
-            }
-            await Task.Delay(700, ct);
+
+            tick++;
+            await Task.Delay(400, ct);
         }
-        return false;
+        return TryFindLocalCachedMp4(episodeId, definition, strict: strictCheck) is not null;
     }
 
     /// <summary>
-    /// 后台顺序预载接下来 N 个节目（自动跳过已缓存集，不抢占当前播放带宽）。
+    /// 后台顺序预载接下来 N 个节目（自动跳过已缓存集，不抢占当前播放带宽；单集失败不中断后续预载）。
     /// </summary>
     public void SchedulePreload(IReadOnlyList<(string DramaId, int EpisodeIndex)> targets, string definition)
     {
@@ -783,29 +821,57 @@ public sealed class HgApiClient : IDisposable
             try
             {
                 await Task.Delay(300, cts.Token);
+                if (!await EnsureReadyAsync(cts.Token)) return;
+
                 foreach (var (dramaId, epIdx) in targets)
                 {
                     cts.Token.ThrowIfCancellationRequested();
-                    var eps = await GetEpisodesAsync(dramaId, cts.Token);
-                    if (epIdx < 0 || epIdx >= eps.Count) continue;
+                    try
+                    {
+                        var eps = await GetEpisodesAsync(dramaId, cts.Token);
+                        if (epIdx < 0 || epIdx >= eps.Count) continue;
 
-                    var epId = eps[epIdx].Id;
-                    // 已在本地则零开销直接跳过，瞬间推进到下一集
-                    if (TryFindLocalCachedMp4(epId, definition, strict: !string.IsNullOrEmpty(definition)) is not null)
-                        continue;
+                        var epId = eps[epIdx].Id;
+                        // 已在本地则零开销直接跳过，瞬间推进到下一集
+                        if (TryFindLocalCachedMp4(epId, definition, strict: !string.IsNullOrEmpty(definition)) is not null)
+                            continue;
 
-                    var prewarmUrl = $"{OhgdProcessHost.BaseUrl}/v1/cache/prewarm/{Uri.EscapeDataString(epId)}";
-                    if (!string.IsNullOrEmpty(definition))
-                        prewarmUrl += $"?definition={Uri.EscapeDataString(definition)}";
+                        var prewarmUrl = $"{OhgdProcessHost.BaseUrl}/v1/cache/prewarm/{Uri.EscapeDataString(epId)}";
+                        if (!string.IsNullOrEmpty(definition))
+                            prewarmUrl += $"?definition={Uri.EscapeDataString(definition)}";
 
-                    await _http.GetAsync(prewarmUrl, cts.Token);
-                    await WaitForCachedAsync(epId, definition, 30, cts.Token);
+                        using var resp = await _http.GetAsync(prewarmUrl, cts.Token);
+                        var waitDef = definition;
+                        var alreadyReady = false;
+                        if (resp.IsSuccessStatusCode)
+                        {
+                            try
+                            {
+                                var prewarm = await resp.Content.ReadFromJsonAsync(AppJsonContext.Default.PrewarmResponse, cts.Token);
+                                if (prewarm is not null)
+                                {
+                                    if (!string.IsNullOrEmpty(prewarm.Definition)) waitDef = prewarm.Definition;
+                                    alreadyReady = string.Equals(prewarm.State, "ready", StringComparison.OrdinalIgnoreCase);
+                                }
+                            }
+                            catch (OperationCanceledException) { throw; }
+                            catch { }
+                        }
+
+                        if (!alreadyReady)
+                            await WaitForCachedAsync(epId, waitDef, 45, cts.Token);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn($"[preload] 预载失败 drama={dramaId} ep={epIdx + 1}: {ex.Message}");
+                    }
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
-                Debug.WriteLine($"[preload] 预载暂停: {ex.Message}");
+                AppLogger.Warn($"[preload] 预载队列中止: {ex.Message}");
             }
         }, cts.Token);
     }

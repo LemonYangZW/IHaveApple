@@ -173,6 +173,34 @@ public sealed class CoreTests
         }
     }
 
+    [Theory]
+    [InlineData(260, 462, false, 3, true, true, true)]    // 极窄竖屏：2×3 导航全可见 + 控件折行 + 缓存按钮纵向堆叠
+    [InlineData(340, 191, false, 6, false, true, true)]   // 极矮横屏：1×6 紧凑导航省高 + 顶栏压缩 + 控件折行
+    [InlineData(360, 640, false, 3, true, true, false)]   // 150% DPI 笔记本竖屏：2×3 导航全可达 + 控件折行
+    [InlineData(540, 960, false, 6, true, false, false)]  // 标准桌面竖屏：1×6 导航 + 横向 Win11 卡片
+    [InlineData(660, 371, false, 6, true, false, false)]  // 中等横屏：不提前展侧边栏避免挤爆内容区
+    [InlineData(720, 405, true, 6, true, false, false)]   // 侧边栏阈值：侧边栏 196 + 内容区 524 宽裕
+    [InlineData(1472, 828, true, 6, true, false, false)]  // 宽屏 16:9：侧边栏 220 + 内容区居中限宽
+    public void AdaptiveLayoutMath_SettingsLayoutKeepsContentReachableAtAllSizes(
+        double w, double h, bool expectSidebar, int expectNavCols, bool expectNavIcons, bool expectStackControls, bool expectStackCache)
+    {
+        var s = AdaptiveLayoutMath.ComputeSettingsLayout(w, h);
+        Assert.Equal(expectSidebar, s.UseSidebar);
+        Assert.Equal(expectNavCols, s.CompactNavColumns);
+        Assert.Equal(expectNavIcons, s.CompactNavShowIcons);
+        Assert.Equal(expectStackControls, s.StackCardControls);
+        Assert.Equal(expectStackCache, s.StackCacheActions);
+
+        // 任何尺寸下内容区宽度、顶栏剩余宽度和垂直可视高度都必须保持充足
+        Assert.True(s.ContentWidth >= 260, $"ContentWidth too small: {s.ContentWidth}");
+        if (s.UseSidebar)
+            Assert.True(s.ContentWidth >= 520, $"Sidebar squeezed content pane to {s.ContentWidth}");
+
+        var navHeight = s.UseSidebar ? 0.0 : (s.CompactNavColumns == 3 ? 66.0 : (s.CompactNavShowIcons ? 36.0 : 28.0));
+        var visibleContentH = h - s.TopBarHeight - navHeight;
+        Assert.True(visibleContentH >= 120, $"Visible settings content height too small ({visibleContentH}) for {w}x{h}");
+    }
+
     [Fact]
     public void AdaptiveLayoutMath_ClampsOffScreenWindowBackIntoWorkArea()
     {

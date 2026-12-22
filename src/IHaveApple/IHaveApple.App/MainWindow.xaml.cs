@@ -226,10 +226,10 @@ public sealed partial class MainWindow : Window
         EpisodeSheet.BatchCacheRequested += () => _ = StartBatchOfflineCacheAsync();
         EpisodeSheet.CloseRequested += CloseEpisodeSheet;
 
-        LibraryOverlay.DramaSelected += (drama, resume) =>
+        LibraryOverlay.DramaSelected += (drama, enterFullSeries) =>
         {
             CloseLibraryOverlay(resumePlayback: false);
-            _ = OpenDramaAsync(drama, enterFullSeries: resume);
+            _ = OpenDramaAsync(drama, enterFullSeries: enterFullSeries);
         };
         LibraryOverlay.CloseRequested += () => CloseLibraryOverlay(resumePlayback: true);
 
@@ -396,7 +396,8 @@ public sealed partial class MainWindow : Window
         UpdateDramaChromeUi();
         InfoDramaRichMeta.Visibility = Visibility.Collapsed;
         _ = LoadSeriesRichMetaAsync(drama.Id);
-        if (!_api.IsEpisodeCachedLocally(drama.Id, 0))
+        var (previewEp, _) = _settings.ComputeResumePoint(drama.Id, drama.EpisodeCount);
+        if (!_api.IsEpisodeCachedLocally(drama.Id, previewEp))
             ShowLoadingDelayed($"正在载入《{drama.Title}》...");
 
         try
@@ -496,6 +497,8 @@ public sealed partial class MainWindow : Window
                 _currentStreamCached = ready;
             }
 
+            // 标记在首帧出画后触发后继剧集预载（在 Load 前设置，避免极速本地首帧回调竞态）
+            _pendingPreloadAfterFirstFrame = true;
             _player.SetVolume(_settings.Prefs.Volume);
             _player.SetMuted(_muted);
             _player.SetSpeed(_settings.Prefs.Speed);
@@ -516,8 +519,7 @@ public sealed partial class MainWindow : Window
                 ToolTipService.SetToolTip(QualityBtn, $"清晰度 · {string.Join(" / ", qParts)}");
             }
 
-            // 后台加载弹幕；等当前集出首帧后再触发后继 5 集预载，绝不抢占当前起播带宽
-            _pendingPreloadAfterFirstFrame = true;
+            // 后台加载弹幕
             _ = LoadDanmakuForCurrentAsync(_currentDrama.Id, epIndex, ct);
         }
         catch (OperationCanceledException) { }
@@ -552,26 +554,36 @@ public sealed partial class MainWindow : Window
     {
         if (_currentDrama is null) return;
         var count = Math.Clamp(_settings.Prefs.PreloadCount, 1, 10);
-        var list = new List<(string, int)> { (_currentDrama.Id, _currentEpIndex) };
+        var epTotal = Math.Max(_currentDrama.EpisodeCount, _currentEpisodes.Count);
+        var list = new List<(string, int)>();
 
         if (_dramaMode || EpisodeSheet.IsOpen)
         {
-            for (var k = 1; k <= count && _currentEpIndex + k < _currentDrama.EpisodeCount; k++)
+            for (var k = 1; k <= count && _currentEpIndex + k < epTotal; k++)
                 list.Add((_currentDrama.Id, _currentEpIndex + k));
         }
-        else if (_feed.Count > 1)
+        else
         {
-            var curIdx = _feed.FindIndex(d => d.Id == _currentDrama.Id);
-            if (curIdx < 0) curIdx = 0;
-            for (var k = 1; k <= count && k < _feed.Count; k++)
+            // 信息流模式下自然播完也会自动续播本剧下一集，必须优先预热本剧下一集消除换集读条
+            if (_currentEpIndex + 1 < epTotal)
+                list.Add((_currentDrama.Id, _currentEpIndex + 1));
+
+            if (_feed.Count > 1)
             {
-                var next = _feed[(curIdx + k) % _feed.Count];
-                var (ep, _) = _settings.ComputeResumePoint(next.Id, next.EpisodeCount);
-                list.Add((next.Id, ep));
+                var curIdx = _feed.FindIndex(d => d.Id == _currentDrama.Id);
+                if (curIdx < 0) curIdx = 0;
+                for (var k = 1; k <= count && k < _feed.Count; k++)
+                {
+                    var next = _feed[(curIdx + k) % _feed.Count];
+                    if (next.Id == _currentDrama.Id) continue;
+                    var (ep, _) = _settings.ComputeResumePoint(next.Id, next.EpisodeCount);
+                    list.Add((next.Id, ep));
+                }
             }
         }
 
-        _api.SchedulePreload(list, _settings.Prefs.DefinitionParam);
+        if (list.Count > 0)
+            _api.SchedulePreload(list, _settings.Prefs.DefinitionParam);
     }
 
     private void MaybeLoadMoreFeed()
@@ -658,14 +670,16 @@ public sealed partial class MainWindow : Window
         if (SeekSlider.Maximum > 0)
             EpisodeSheet.UpdateLiveProgress(pos / SeekSlider.Maximum);
 
-        // 剩余 20 秒兜底确认下一集已预热
-        if (_currentDrama is not null && _prefetchCheckedEp != _currentEpIndex && pos >= 8 && SeekSlider.Maximum > 0)
+        // 剩余 20 秒兜底确认下一集已预热（若下一集已在本地则不打断正在进行的更远预载）
+        var epTotal = _currentDrama is not null ? Math.Max(_currentDrama.EpisodeCount, _currentEpisodes.Count) : 0;
+        if (_currentDrama is not null && _prefetchCheckedEp != _currentEpIndex && pos >= 5 && SeekSlider.Maximum > 0)
         {
             var remain = SeekSlider.Maximum - pos;
-            if (remain > 0 && remain <= _settings.Prefs.PrefetchLeadSeconds && _currentEpIndex + 1 < _currentDrama.EpisodeCount)
+            if (remain > 0 && remain <= _settings.Prefs.PrefetchLeadSeconds && _currentEpIndex + 1 < epTotal)
             {
                 _prefetchCheckedEp = _currentEpIndex;
-                SchedulePreloadAhead();
+                if (!_api.IsEpisodeCachedLocally(_currentDrama.Id, _currentEpIndex + 1))
+                    SchedulePreloadAhead();
             }
         }
     }
@@ -1327,9 +1341,10 @@ public sealed partial class MainWindow : Window
         _compactTimecode = m.CompactTimecode;
         UpdateTimecode(_player.Position, SeekSlider.Maximum);
 
-        // 5) 选集面板动态 4~10 列 & 整版列表 1~3 列
+        // 5) 选集面板动态 4~10 列、整版列表 1~3 列 & 设置页宽+高双维自适应
         EpisodeSheet.UpdateLayoutMetrics(m.EpisodeColumns, m.EpisodeSheetMaxHeight, m.EpisodeSheetMaxWidth);
         LibraryOverlay.UpdateLayoutColumns(m.LibraryColumns);
+        SettingsOverlay.UpdateViewportSize(width, height);
     }
 
     private void OnDisplayOrDpiChanged()
@@ -1519,6 +1534,7 @@ public sealed partial class MainWindow : Window
         {
             _dramaMode = true;
             SaveCurrentProgress();
+            SchedulePreloadAhead();
         }
         var frac = SeekSlider.Maximum > 0 ? _player.Position / SeekSlider.Maximum : 0;
         var cachedSet = _api.GetCachedEpisodeIndices(_currentDrama.Id);
@@ -1546,6 +1562,7 @@ public sealed partial class MainWindow : Window
             _player.SetPaused(true);
         }
         SettingsOverlay.Close();
+        SetTitleBar(TitleBarDragRegion);
         LibraryOverlay.Open(tab);
     }
 
@@ -1571,12 +1588,15 @@ public sealed partial class MainWindow : Window
             _player.SetPaused(true);
         }
         LibraryOverlay.Close();
+        SettingsOverlay.UpdateViewportSize(RootHost.ActualWidth, RootHost.ActualHeight);
         SettingsOverlay.Open();
+        SetTitleBar(SettingsOverlay.DragRegion);
     }
 
     private void CloseSettingsOverlay()
     {
         SettingsOverlay.Close();
+        SetTitleBar(TitleBarDragRegion);
         if (_pausedByOverlay)
         {
             _pausedByOverlay = false;
@@ -2014,9 +2034,11 @@ public sealed partial class MainWindow : Window
     private void OnToggleFullscreenClicked(object sender, RoutedEventArgs e) => SetImmersive(!_immersive);
     private void OnEnterDramaModeClicked(object sender, RoutedEventArgs e)
     {
+        var entered = !_dramaMode;
         _dramaMode = true;
         SaveCurrentProgress();
         UpdateDramaChromeUi();
+        if (entered) SchedulePreloadAhead();
         ShowToast("已进入全剧模式，上下滑动切换本剧上下集");
     }
     private void OnExitDramaModeClicked(object sender, RoutedEventArgs e)

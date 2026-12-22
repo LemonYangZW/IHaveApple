@@ -39,6 +39,28 @@ public readonly record struct ResponsiveLayoutMetrics(
     int LibraryColumns
 );
 
+public readonly record struct SettingsLayoutMetrics(
+    bool UseSidebar,
+    double SidebarWidth,
+    double ContentWidth,
+    int CompactNavColumns,
+    bool CompactNavShowIcons,
+    double TopBarHeight,
+    double SearchBoxWidth,
+    bool ShowTopBarIcon,
+    double ContentPadH,
+    double ContentPadTop,
+    double ContentPadBottom,
+    double PageTitleFontSize,
+    double PageTitleBottomMargin,
+    bool StackCardControls,
+    bool CompactCardPadding,
+    double ComboWidth,
+    double BossKeyWidth,
+    double SliderPanelWidth,
+    bool StackCacheActions
+);
+
 /// <summary>
 /// 全尺寸（260x462 迷你竖窗 / 340x191 极矮横窗 / 150% 笔记本 / 4K 桌面 / 21:9 超宽全屏）
 /// 统一响应式布局与窗口几何计算引擎（纯数学无 UI 依赖，可完整单元测试）。
@@ -126,6 +148,68 @@ public static class AdaptiveLayoutMath
             EpisodeSheetMaxHeight: sheetMaxH,
             EpisodeSheetMaxWidth: sheetMaxW,
             LibraryColumns: libCols
+        );
+    }
+
+    /// <summary>
+    /// 设置页宽+高双维自适应计算：覆盖 260×462 极窄竖窗、340×191 极矮横窗、150% DPI 笔记本与大屏全屏，
+    /// 保证所有分类标签、右侧控件与正文内容区在任何尺寸下都 100% 可见、可点击且不裁切。
+    /// </summary>
+    public static SettingsLayoutMetrics ComputeSettingsLayout(double width, double height)
+    {
+        var w = Math.Max(220, width);
+        var h = Math.Max(160, height);
+        var shortWin = h < 300;
+
+        // 侧边栏仅在内容区仍有 >= 524 DIP 宽度时展开，避免 660~719 宽度段被侧边栏挤爆
+        var useSidebar = w >= 720;
+        var sidebarW = useSidebar ? (w >= 900 ? 220.0 : 196.0) : 0.0;
+        var contentW = Math.Max(200, w - sidebarW);
+
+        // 顶部紧凑导航：宽屏 1×6；窄竖屏 2×3（全部 6 项一屏可见零横滑）；极矮横屏 1×6 省高
+        var compactNavCols = (w < 480 && !shortWin) ? 3 : 6;
+        var compactNavIcons = !(w < 480 && shortWin);
+
+        var topBarH = shortWin ? 36.0 : (w < 360 ? 44.0 : 48.0);
+        var showTopIcon = w >= 320;
+        var reservedTopLeft = showTopIcon ? 142.0 : 114.0;
+        var maxSearchW = useSidebar ? 220.0 : 176.0;
+        var searchW = Math.Clamp(w - reservedTopLeft, 96.0, maxSearchW);
+
+        var compactPad = contentW < 500;
+        var contentPadH = shortWin ? 10.0 : (contentW < 360 ? 10.0 : (useSidebar ? 24.0 : 14.0));
+        var contentPadTop = shortWin ? 6.0 : (compactPad ? 10.0 : 18.0);
+        var contentPadBottom = shortWin ? 14.0 : (compactPad ? 20.0 : 28.0);
+        var pageTitleSize = shortWin ? 15.0 : (compactPad ? 18.0 : 22.0);
+        var pageTitleMargin = shortWin ? 8.0 : (compactPad ? 10.0 : 14.0);
+
+        // 内容区宽度 < 420 DIP 时自动把右侧宽控件（ComboBox/Slider/Button/TextBox）折行到第二行
+        var stackControls = contentW < 420;
+        var stackCacheActions = contentW < 360;
+        var comboW = contentW < 480 ? 136.0 : 152.0;
+        var bossKeyW = contentW < 480 ? 116.0 : 140.0;
+        var sliderPanelW = contentW < 480 ? 140.0 : 162.0;
+
+        return new SettingsLayoutMetrics(
+            UseSidebar: useSidebar,
+            SidebarWidth: sidebarW,
+            ContentWidth: contentW,
+            CompactNavColumns: compactNavCols,
+            CompactNavShowIcons: compactNavIcons,
+            TopBarHeight: topBarH,
+            SearchBoxWidth: searchW,
+            ShowTopBarIcon: showTopIcon,
+            ContentPadH: contentPadH,
+            ContentPadTop: contentPadTop,
+            ContentPadBottom: contentPadBottom,
+            PageTitleFontSize: pageTitleSize,
+            PageTitleBottomMargin: pageTitleMargin,
+            StackCardControls: stackControls,
+            CompactCardPadding: compactPad,
+            ComboWidth: comboW,
+            BossKeyWidth: bossKeyW,
+            SliderPanelWidth: sliderPanelW,
+            StackCacheActions: stackCacheActions
         );
     }
 
