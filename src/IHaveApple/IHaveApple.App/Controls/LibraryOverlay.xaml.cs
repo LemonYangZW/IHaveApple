@@ -89,6 +89,8 @@ public sealed partial class LibraryOverlay : UserControl
         _tab = tab;
         _activeActorUserId = null;
         RootGrid.Visibility = Visibility.Visible;
+        if (BodyScroll.ActualWidth > 0)
+            BodyContentRoot.Width = Math.Max(200, Math.Min(BodyScroll.ActualWidth, 1120));
         RefreshTabView();
         if (tab == LibraryTab.Search)
         {
@@ -110,6 +112,12 @@ public sealed partial class LibraryOverlay : UserControl
         if (c == _columns) return;
         _columns = c;
         RelayoutCards();
+    }
+
+    private void OnBodyScrollSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width > 0)
+            BodyContentRoot.Width = Math.Max(200, Math.Min(e.NewSize.Width, 1120));
     }
 
     private CancellationToken ResetLoadToken()

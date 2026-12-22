@@ -174,39 +174,39 @@ public sealed class MpvPlayerService : IDisposable
                 break;
 
             case VideoQualityPreset.Cinema:
-                // 影院精修：EWA Lanczos 锐利缩放 + 线性抗摩尔纹缩图 + 暗场去色带 + 高阶抖动
+                // 影院精修：EWA Lanczos 放大 + Spline36 锐利缩图 + 轻度去色带（保留五官/发丝/字幕细节）+ 高阶抖动
                 apply("scale", "ewa_lanczossharp");
-                apply("cscale", "ewa_lanczossoft");
-                apply("dscale", "mitchell");
+                apply("cscale", "mitchell");
+                apply("dscale", "spline36");
                 apply("correct-downscaling", "yes");
-                apply("linear-downscaling", "yes");
+                apply("linear-downscaling", "no");
                 apply("sigmoid-upscaling", "yes");
                 apply("deband", "yes");
-                apply("deband-iterations", "2");
-                apply("deband-threshold", "36");
-                apply("deband-range", "16");
-                apply("deband-grain", "10");
+                apply("deband-iterations", "1");
+                apply("deband-threshold", "20");
+                apply("deband-range", "12");
+                apply("deband-grain", "4");
                 apply("dither-depth", "auto");
                 apply("dither", "fruit");
-                apply("sharpen", "0");
+                apply("sharpen", "0.08");
                 break;
 
             case VideoQualityPreset.Ultra:
-                // 极致超清：强力消除压缩色带 + 自适应微锐化恢复五官/发丝细节
+                // 极致超清：Spline36 锐利缩图 + 均衡去色带 + 自适应微锐化恢复五官/发丝细节
                 apply("scale", "ewa_lanczossharp");
                 apply("cscale", "ewa_lanczossharp");
-                apply("dscale", "hermite");
+                apply("dscale", "spline36");
                 apply("correct-downscaling", "yes");
-                apply("linear-downscaling", "yes");
+                apply("linear-downscaling", "no");
                 apply("sigmoid-upscaling", "yes");
                 apply("deband", "yes");
-                apply("deband-iterations", "3");
-                apply("deband-threshold", "44");
-                apply("deband-range", "18");
-                apply("deband-grain", "14");
+                apply("deband-iterations", "2");
+                apply("deband-threshold", "28");
+                apply("deband-range", "14");
+                apply("deband-grain", "6");
                 apply("dither-depth", "auto");
                 apply("dither", "fruit");
-                apply("sharpen", "0.18");
+                apply("sharpen", "0.22");
                 break;
         }
     }
@@ -214,6 +214,8 @@ public sealed class MpvPlayerService : IDisposable
     public void UpdateCompositionSize(double dipWidth, double dipHeight, double scaleX, double scaleY)
     {
         if (_mpv == IntPtr.Zero || _disposed) return;
+        // 最小化时客户端尺寸为 0x0，忽略以免把 SwapChain 缩成 64x64 造成恢复时短暂糊屏
+        if (dipWidth <= 1 || dipHeight <= 1) return;
 
         var sx = Math.Max(0.5, scaleX);
         var sy = Math.Max(0.5, scaleY);
@@ -223,16 +225,19 @@ public sealed class MpvPlayerService : IDisposable
 
         var pxW = Math.Max(64, (int)Math.Round(dipWidth * sx));
         var pxH = Math.Max(64, (int)Math.Round(dipHeight * sy));
-        if (pxW != _lastCompWidth || pxH != _lastCompHeight)
+        var sizeChanged = pxW != _lastCompWidth || pxH != _lastCompHeight;
+        if (sizeChanged)
         {
             _lastCompWidth = pxW;
             _lastCompHeight = pxH;
-            LibMpvNative.SetPropertyString(_mpv, "d3d11-composition-size", $"{pxW}x{pxH}");
+            SetProp("d3d11-composition-size", $"{pxW}x{pxH}");
         }
 
-        if (_attachedSwapChain != IntPtr.Zero && (scaleChanged || pxW == _lastCompWidth))
+        if (_attachedSwapChain != IntPtr.Zero && (scaleChanged || sizeChanged))
         {
-            _ = SwapChainPanelExtensions.SetSwapChainInverseScale(_attachedSwapChain, _lastScaleX, _lastScaleY);
+            var mHr = SwapChainPanelExtensions.SetSwapChainInverseScale(_attachedSwapChain, _lastScaleX, _lastScaleY);
+            if (scaleChanged)
+                AppLogger.Info($"[mpv] composition -> {pxW}x{pxH} scale={sx:0.##}x{sy:0.##} MatrixHR=0x{mHr:X}");
         }
     }
 

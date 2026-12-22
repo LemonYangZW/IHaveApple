@@ -237,7 +237,8 @@ public sealed class HgApiClient : IDisposable
     {
         if (!_episodeCache.TryGetValue(seriesId, out var eps) || epIndex < 0 || epIndex >= eps.Count)
             return false;
-        return TryFindLocalCachedMp4(eps[epIndex].Id, _settings.Prefs.DefinitionParam, strict: false) is not null;
+        var def = _settings.Prefs.DefinitionParam;
+        return TryFindLocalCachedMp4(eps[epIndex].Id, def, strict: !string.IsNullOrEmpty(def)) is not null;
     }
 
     /// <summary>返回当前剧本地已缓存的所有分集索引集合（0-based），用于选集面板已缓存标识。</summary>

@@ -149,29 +149,35 @@
 
         <!-- 主内容滚动区（宽屏自动 2~3 列网格 + 分页加载更多） -->
         <Grid Grid.Row="2" Background="{StaticResource Win11ContentPaneBrush}">
-            <ScrollViewer x:Name="BodyScroll" VerticalScrollBarVisibility="Auto">
-                <StackPanel MaxWidth="1120"
-                            HorizontalAlignment="Stretch"
-                            Padding="14,12,14,24"
-                            Spacing="12">
-                    <!-- 搜索空态区：猜你想搜 + 热点话题 + 热搜榜 -->
-                    <StackPanel x:Name="HotDiscoveryPanel" Visibility="Collapsed" Spacing="12" />
+            <ScrollViewer x:Name="BodyScroll"
+                          HorizontalScrollMode="Disabled"
+                          HorizontalScrollBarVisibility="Disabled"
+                          VerticalScrollBarVisibility="Auto"
+                          SizeChanged="OnBodyScrollSizeChanged">
+                <Grid HorizontalAlignment="Stretch">
+                    <StackPanel x:Name="BodyContentRoot"
+                                HorizontalAlignment="Center"
+                                Padding="14,12,16,24"
+                                Spacing="12">
+                        <!-- 搜索空态区：猜你想搜 + 热点话题 + 热搜榜 -->
+                        <StackPanel x:Name="HotDiscoveryPanel" Visibility="Collapsed" Spacing="12" />
 
-                    <!-- 卡片网格 -->
-                    <Grid x:Name="ItemsGrid"
-                          HorizontalAlignment="Stretch"
-                          ColumnSpacing="10"
-                          RowSpacing="10" />
+                        <!-- 卡片网格 -->
+                        <Grid x:Name="ItemsGrid"
+                              HorizontalAlignment="Stretch"
+                              ColumnSpacing="10"
+                              RowSpacing="10" />
 
-                    <!-- 分页加载更多按钮 -->
-                    <Button x:Name="LoadMoreBtn"
-                            Visibility="Collapsed"
-                            Content="加载更多"
-                            Style="{StaticResource Win11SecondaryButtonStyle}"
-                            HorizontalAlignment="Center"
-                            MinWidth="140"
-                            Click="OnLoadMoreClicked" />
-                </StackPanel>
+                        <!-- 分页加载更多按钮 -->
+                        <Button x:Name="LoadMoreBtn"
+                                Visibility="Collapsed"
+                                Content="加载更多"
+                                Style="{StaticResource Win11SecondaryButtonStyle}"
+                                HorizontalAlignment="Center"
+                                MinWidth="140"
+                                Click="OnLoadMoreClicked" />
+                    </StackPanel>
+                </Grid>
             </ScrollViewer>
 
             <!-- 空态 / 加载提示 -->

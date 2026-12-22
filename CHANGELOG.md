@@ -2,6 +2,17 @@
 
 本项目的版本变更都记录在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.3.5] - 2026-12-22
+
+### 修复与画质优化
+
+- **彻底修复设置页与发现页宽屏右侧控件裁切不可及**：
+  - 根治 WinUI 3 `ScrollViewer` 内子 `StackPanel` 同时设置 `MaxWidth` + `HorizontalAlignment="Stretch"` 时 `ArrangeCore` 居中偏右导致右侧开关、下拉框与按钮伸出边界被裁切的问题——`SettingsOverlay` 改为外层铺满 `Grid` + 左对齐 `ContentRoot` + 按 `ContentScroll.ActualWidth` 动态设定显式宽度（上限 `840 DIP` 并预留右侧滚动条安全间距）；`LibraryOverlay` 同步改为按 `BodyScroll.ActualWidth` 动态设定显式宽度（上限 `1120 DIP`）。
+- **低码率 1080P 画面发糊修复与清晰度严格匹配**：
+  - 优化 `MpvPlayerService` 画质预设：`Cinema` 升级为 `dscale=spline36` 锐利缩图 + 有效 `cscale=mitchell`（消除 `libplacebo` 无效 `ewa_lanczossoft` 警告）+ 轻度去色带（`iterations=1, threshold=20, range=12, grain=4`）+ 轻锐化 `0.08`，`Ultra` 同步升级 `spline36` + `sharpen=0.22`，避免低码率 1080P 漫剧/短剧五官与纹理被抹糊。
+  - 修复 `UpdateCompositionSize` 在窗口最小化（`0×0`）时将 `d3d11-composition-size` 误缩为 `64×64` 的问题，并补齐跨 DPI 切换时的缩放矩阵与日志同步。
+  - 修复用户手动指定 `1080P / 720P / 480P` 清晰度时 `PlayEpisodeAsync` / `IsEpisodeCachedLocally` 仍以 `strict: false` 复用旧档位本地缓存的问题，现在严格匹配所选清晰度（断网仍自动兜底任意本地缓存），并在悬停提示中显示实际命中档位。
+
 ## [v0.3.4] - 2026-12-22
 
 ### 修复

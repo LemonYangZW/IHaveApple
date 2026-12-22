@@ -460,11 +460,12 @@ public sealed partial class MainWindow : Window
 
         try
         {
+            var defParam = _settings.Prefs.DefinitionParam;
             var play = await _api.ResolvePlayAsync(
                 _currentDrama.Id,
                 epIndex,
-                _settings.Prefs.DefinitionParam,
-                strict: false,
+                defParam,
+                strict: !string.IsNullOrEmpty(defParam),
                 ct: ct);
 
             if (ct.IsCancellationRequested || seq != _playSeq) return;
@@ -508,16 +509,20 @@ public sealed partial class MainWindow : Window
             _smtc.UpdateMetadata(_currentDrama.Title, $"第 {epIndex + 1} 集", _currentDrama.LocalCoverPath ?? _currentDrama.CoverUrl);
             _saveTimer.Start();
 
-            // 更新清晰度按钮提示（含真实编码与文件体积）
+            // 更新清晰度按钮提示（含真实编码与文件体积；本地缓存命中时也显示真实清晰度）
             var activeQ = play.Qualities.FirstOrDefault(q =>
                 string.Equals(q.Definition, play.Definition, StringComparison.OrdinalIgnoreCase)) ?? play.Qualities.FirstOrDefault();
+            var qParts = new List<string> { string.IsNullOrEmpty(play.Definition) ? _settings.Prefs.Quality : play.Definition.ToUpperInvariant() };
             if (activeQ is not null)
             {
-                var qParts = new List<string> { string.IsNullOrEmpty(play.Definition) ? _settings.Prefs.Quality : play.Definition.ToUpperInvariant() };
                 if (!string.IsNullOrWhiteSpace(activeQ.Codec)) qParts.Add(activeQ.Codec.ToUpperInvariant());
                 if (activeQ.Size > 0) qParts.Add(HgApiClient.FormatBytes(activeQ.Size));
-                ToolTipService.SetToolTip(QualityBtn, $"清晰度 · {string.Join(" / ", qParts)}");
             }
+            else if (play.Cached)
+            {
+                qParts.Add("本地缓存");
+            }
+            ToolTipService.SetToolTip(QualityBtn, $"清晰度 · {string.Join(" / ", qParts)}");
 
             // 后台加载弹幕
             _ = LoadDanmakuForCurrentAsync(_currentDrama.Id, epIndex, ct);

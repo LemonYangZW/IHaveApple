@@ -298,6 +298,18 @@ public sealed partial class SettingsOverlay : UserControl
         UpdateViewportSize(e.NewSize.Width, e.NewSize.Height);
     }
 
+    private void OnContentScrollSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateContentRootWidth(e.NewSize.Width);
+    }
+
+    private void UpdateContentRootWidth(double viewportWidth)
+    {
+        if (viewportWidth <= 0) return;
+        // 显式宽度 + Left 对齐替代 MaxWidth+Stretch，彻底规避 WinUI 3 ScrollViewer ArrangeCore 居中偏右导致右侧控件被裁切
+        ContentRoot.Width = Math.Max(200, Math.Min(viewportWidth, 840));
+    }
+
     public void UpdateViewportSize(double width, double height)
     {
         if (width <= 0) return;
@@ -326,10 +338,12 @@ public sealed partial class SettingsOverlay : UserControl
         if (!m.UseSidebar)
             RelayoutCompactNav(m.CompactNavColumns, m.CompactNavShowIcons);
 
-        // 3) 内容区外框与内边距
+        // 3) 内容区外框、显式宽度与内边距（右侧多留出滚动条安全间距）
         ContentFrame.CornerRadius = m.UseSidebar ? new CornerRadius(8, 0, 0, 0) : new CornerRadius(0);
         ContentFrame.BorderThickness = m.UseSidebar ? new Thickness(1, 1, 0, 0) : new Thickness(0, 1, 0, 0);
-        ContentRoot.Padding = new Thickness(m.ContentPadH, m.ContentPadTop, m.ContentPadH, m.ContentPadBottom);
+        var rightPad = Math.Max(m.ContentPadH, 16.0);
+        ContentRoot.Padding = new Thickness(m.ContentPadH, m.ContentPadTop, rightPad, m.ContentPadBottom);
+        UpdateContentRootWidth(ContentScroll.ActualWidth > 0 ? ContentScroll.ActualWidth : m.ContentWidth);
         PageTitleText.FontSize = m.PageTitleFontSize;
         PageTitleText.Margin = new Thickness(0, 0, 0, m.PageTitleBottomMargin);
 

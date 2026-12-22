@@ -133,12 +133,13 @@
                 <ScrollViewer x:Name="ContentScroll"
                               HorizontalScrollMode="Disabled"
                               HorizontalScrollBarVisibility="Disabled"
-                              VerticalScrollBarVisibility="Auto">
-                    <StackPanel x:Name="ContentRoot"
-                                MaxWidth="760"
-                                HorizontalAlignment="Stretch"
-                                Padding="24,18,24,28"
-                                Spacing="0">
+                              VerticalScrollBarVisibility="Auto"
+                              SizeChanged="OnContentScrollSizeChanged">
+                    <Grid HorizontalAlignment="Stretch">
+                        <StackPanel x:Name="ContentRoot"
+                                    HorizontalAlignment="Left"
+                                    Padding="24,18,24,28"
+                                    Spacing="0">
 
                         <!-- Win11 大号页面标题 -->
                         <TextBlock x:Name="PageTitleText"
@@ -752,7 +753,8 @@
                             </Border>
                         </StackPanel>
 
-                    </StackPanel>
+                        </StackPanel>
+                    </Grid>
                 </ScrollViewer>
             </Border>
         </Grid>
