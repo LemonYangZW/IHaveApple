@@ -2,6 +2,15 @@
 
 本项目的版本变更都记录在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.3.6] - 2026-12-23
+
+### 修复与体验优化
+
+- **程序初始化默认最舒适窗口尺寸与多屏恢复修复**：
+  - 修复多显示器混合 DPI 环境或上次观看 `16:9` 横屏剧后重启时，因启动阶段先读主屏工作区/DPI 并强套 `9:16` 比例导致窗口被压扁成最小尺寸（`260×462 DIP`）且拉回主屏的问题：`WindowNativeServices` 新增 `GetMonitorWorkAreaAndScaleForRect`，按保存位置直查目标显示器工作区与 DPI，恢复时保留原纵横比并先 `Move` 切屏再 `MoveAndResize` 避免 `WM_DPICHANGED` 二次缩放；若检测到旧版本遗留的最小底线尺寸记录，自动回退为目标屏最舒适默认尺寸。
+  - 优化 `AdaptiveLayoutMath.ComputeInitialWindowRect` 首次启动与双方向舒适默认尺寸：竖屏（`9:16`）取工作区高度 `88%`（上限 `1120 DIP`，1080p 约 `515×915`、4K 150% 约 `630×1120 DIP`），横屏（`16:9`）取工作区宽度 `78%` 且上限 `1280 DIP` / 高度 `86%`（1080p 与 4K 150% 均为 `1280×720 DIP`，4K 150% 恰好 `1920×1080` 1:1 物理像素）。
+  - 新增 `AdaptiveLayoutMath.FitWindowForNewAspect`，跨向切换片源比例（`16:9 ↔ 9:16`）时按当前窗口相对理想尺寸的比例对称映射，避免横切竖缩成迷你小窗或竖切横炸满屏幕。
+
 ## [v0.3.5] - 2026-12-22
 
 ### 修复与画质优化

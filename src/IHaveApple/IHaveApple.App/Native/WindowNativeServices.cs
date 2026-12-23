@@ -200,6 +200,30 @@ public sealed class WindowNativeServices : IDisposable
         return new IntRect(0, 0, 1920, 1040);
     }
 
+    /// <summary>按目标矩形查询其所在（或最近）显示器的工作区与 DPI 缩放比，避免跨屏恢复时误用主屏 DPI。</summary>
+    public (IntRect WorkArea, double DpiScale) GetMonitorWorkAreaAndScaleForRect(IntRect rect)
+    {
+        var rc = new RECT { Left = rect.Left, Top = rect.Top, Right = rect.Right, Bottom = rect.Bottom };
+        var mon = MonitorFromRect(ref rc, 2 /* MONITOR_DEFAULTTONEAREST */);
+        if (mon == IntPtr.Zero)
+            return (GetCurrentMonitorWorkArea(), GetDpiScale());
+
+        var work = GetCurrentMonitorWorkArea();
+        var info = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+        if (GetMonitorInfoW(mon, ref info))
+            work = new IntRect(info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom);
+
+        var scale = GetDpiScale();
+        try
+        {
+            if (GetDpiForMonitor(mon, 0 /* MDT_EFFECTIVE_DPI */, out var dpiX, out _) == 0 && dpiX > 0)
+                scale = dpiX / 96.0;
+        }
+        catch { }
+
+        return (work, scale);
+    }
+
     public double GetDpiScale()
     {
         var dpi = GetDpiForWindow(_hwnd);
@@ -418,6 +442,12 @@ public sealed class WindowNativeServices : IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromRect(ref RECT lprc, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);

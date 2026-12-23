@@ -215,6 +215,8 @@ public static class AdaptiveLayoutMath
 
     /// <summary>
     /// 按目标显示器工作区与 DPI 计算最舒适的初始居中窗口矩形（物理像素）。
+    /// - 竖屏（9:16 等）：取工作区 88% 高度（上限 1120 DIP），1080p 下约 515×915、4K 150% 下约 630×1120 DIP，所有控件全量展开。
+    /// - 横屏（16:9 等）：取工作区 78% 宽度且不超过 1280 DIP / 86% 高度（1080p 与 4K 150% 均约 1280×720 DIP，4K 150% 恰好 1:1 1080P）。
     /// </summary>
     public static IntRect ComputeInitialWindowRect(IntRect workArea, double dpiScale, double aspect)
     {
@@ -224,26 +226,95 @@ public static class AdaptiveLayoutMath
         var minPxW = (int)Math.Round(minLogW * scale);
         var minPxH = (int)Math.Round(minLogH * scale);
 
-        // 在 1366x768 / 150% 笔记本上取 88% 高度，在 4K 大屏上上限 1040 DIP 避免过小或过大
-        var maxComfortableH = (int)Math.Round(1040 * scale);
-        var targetH = Math.Min(maxComfortableH, (int)Math.Round(workArea.Height * 0.88));
-        targetH = Math.Clamp(targetH, minPxH, workArea.Height);
-        var targetW = (int)Math.Round(targetH * aspect);
-
-        if (targetW > workArea.Width)
+        int targetW;
+        int targetH;
+        if (aspect >= 1.0)
         {
-            targetW = workArea.Width;
+            var maxComfortableW = (int)Math.Round(1280 * scale);
+            targetW = Math.Min(maxComfortableW, (int)Math.Round(workArea.Width * 0.78));
+            targetW = Math.Clamp(targetW, Math.Min(minPxW, workArea.Width), workArea.Width);
             targetH = (int)Math.Round(targetW / aspect);
+
+            var maxLandscapeH = (int)Math.Round(workArea.Height * 0.86);
+            if (targetH > maxLandscapeH)
+            {
+                targetH = Math.Clamp(maxLandscapeH, Math.Min(minPxH, workArea.Height), workArea.Height);
+                targetW = Math.Min(workArea.Width, (int)Math.Round(targetH * aspect));
+            }
         }
-        if (targetW < minPxW && minPxW <= workArea.Width)
+        else
         {
-            targetW = minPxW;
-            targetH = Math.Min(workArea.Height, (int)Math.Round(targetW / aspect));
+            var maxComfortableH = (int)Math.Round(1120 * scale);
+            targetH = Math.Min(maxComfortableH, (int)Math.Round(workArea.Height * 0.88));
+            targetH = Math.Clamp(targetH, Math.Min(minPxH, workArea.Height), workArea.Height);
+            targetW = (int)Math.Round(targetH * aspect);
+
+            if (targetW > workArea.Width)
+            {
+                targetW = workArea.Width;
+                targetH = (int)Math.Round(targetW / aspect);
+            }
+            if (targetW < minPxW && minPxW <= workArea.Width)
+            {
+                targetW = minPxW;
+                targetH = Math.Min(workArea.Height, (int)Math.Round(targetW / aspect));
+            }
         }
 
         var x = workArea.Left + (workArea.Width - targetW) / 2;
         var y = workArea.Top + (workArea.Height - targetH) / 2;
         return new IntRect(x, y, x + targetW, y + targetH);
+    }
+
+    /// <summary>
+    /// 切换片源比例时的平滑窗口适配：
+    /// - 同向（竖↔竖 / 横↔横）：保持当前高度微调宽度；
+    /// - 跨向（竖↔横，如 16:9 ↔ 9:16）：按当前窗口相对理想尺寸的比例对称映射，避免横切竖缩成迷你小窗或竖切横炸成巨屏。
+    /// </summary>
+    public static IntRect FitWindowForNewAspect(IntRect current, IntRect workArea, double newAspect, double dpiScale)
+    {
+        if (newAspect <= 0.05) newAspect = 9.0 / 16.0;
+        var scale = Math.Max(0.75, dpiScale);
+        var (minLogW, minLogH) = AspectRatioMath.ComputeMinLogicalSize(newAspect);
+        var minPxW = (int)Math.Round(minLogW * scale);
+        var minPxH = (int)Math.Round(minLogH * scale);
+
+        var curAspect = (double)Math.Max(1, current.Width) / Math.Max(1, current.Height);
+        var orientationChanged = (curAspect < 1.0) != (newAspect < 1.0);
+
+        int h;
+        int w;
+        if (orientationChanged)
+        {
+            var curIdeal = ComputeInitialWindowRect(workArea, scale, curAspect);
+            var nextIdeal = ComputeInitialWindowRect(workArea, scale, newAspect);
+            var userRatio = Math.Clamp((double)current.Height / Math.Max(1, curIdeal.Height), 0.55, 1.15);
+            h = (int)Math.Round(nextIdeal.Height * userRatio);
+            h = Math.Clamp(h, Math.Min(minPxH, workArea.Height), workArea.Height);
+            w = (int)Math.Round(h * newAspect);
+        }
+        else
+        {
+            h = Math.Clamp(current.Height, Math.Min(minPxH, workArea.Height), workArea.Height);
+            w = (int)Math.Round(h * newAspect);
+        }
+
+        if (w > workArea.Width)
+        {
+            w = workArea.Width;
+            h = (int)Math.Round(w / newAspect);
+        }
+        if (w < minPxW && minPxW <= workArea.Width)
+        {
+            w = minPxW;
+            h = Math.Min(workArea.Height, (int)Math.Round(w / newAspect));
+        }
+
+        var cx = current.Left + current.Width / 2;
+        var cy = current.Top + current.Height / 2;
+        var nx = Math.Clamp(cx - w / 2, workArea.Left, Math.Max(workArea.Left, workArea.Right - w));
+        var ny = Math.Clamp(cy - h / 2, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - h));
+        return new IntRect(nx, ny, nx + w, ny + h);
     }
 
     /// <summary>

@@ -216,6 +216,35 @@ public sealed class CoreTests
     }
 
     [Fact]
+    public void AdaptiveLayoutMath_InitialWindowAndOrientationSwitchStayComfortable()
+    {
+        // 1) 4K 150% DPI 屏：竖屏默认约 630x1120 DIP，横屏默认 1280x720 DIP（1920x1080 物理 1:1）
+        var work4k = new IntRect(0, 0, 3840, 2112);
+        var port4k = AdaptiveLayoutMath.ComputeInitialWindowRect(work4k, 1.5, 9.0 / 16.0);
+        Assert.True(port4k.Width / 1.5 >= 580 && port4k.Height / 1.5 >= 1040, $"4K portrait too small: {port4k.Width}x{port4k.Height}");
+
+        var land4k = AdaptiveLayoutMath.ComputeInitialWindowRect(work4k, 1.5, 16.0 / 9.0);
+        Assert.Equal(1920, land4k.Width);
+        Assert.Equal(1080, land4k.Height);
+
+        // 2) 1080p 100% DPI 屏：竖屏默认 ~515x915、横屏默认 1280x720；横屏 1180x677 切到竖屏 9:16 应平滑映射到 ~475x844（而非 381x677 迷你窗）
+        var work1080 = new IntRect(0, 0, 1920, 1040);
+        var port1080 = AdaptiveLayoutMath.ComputeInitialWindowRect(work1080, 1.0, 9.0 / 16.0);
+        Assert.True(port1080.Width >= 500 && port1080.Height >= 900, $"1080p portrait too small: {port1080.Width}x{port1080.Height}");
+        var land1080 = AdaptiveLayoutMath.ComputeInitialWindowRect(work1080, 1.0, 16.0 / 9.0);
+        Assert.Equal(1280, land1080.Width);
+        Assert.Equal(720, land1080.Height);
+
+        var savedLand = new IntRect(300, 150, 300 + 1180, 150 + 677);
+        var toPortrait = AdaptiveLayoutMath.FitWindowForNewAspect(savedLand, work1080, 9.0 / 16.0, 1.0);
+        Assert.True(toPortrait.Width >= 460 && toPortrait.Height >= 820, $"Landscape->Portrait shrank too much: {toPortrait.Width}x{toPortrait.Height}");
+
+        // 3) 竖屏舒适窗切到 16:9 横屏也不应炸满全屏或缩成极小窗
+        var backToLand = AdaptiveLayoutMath.FitWindowForNewAspect(toPortrait, work1080, 16.0 / 9.0, 1.0);
+        Assert.True(backToLand.Width is >= 1000 and <= 1500, $"Portrait->Landscape size awkward: {backToLand.Width}x{backToLand.Height}");
+    }
+
+    [Fact]
     public void SettingsStore_MigratesLegacyQtRecordsAndSkipsUnchangedProgressWrites()
     {
         var tempFile = Path.Combine(Path.GetTempPath(), $"iha_qt_{Guid.NewGuid():N}.json");

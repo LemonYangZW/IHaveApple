@@ -133,20 +133,34 @@ public sealed partial class MainWindow : Window
         _native = new WindowNativeServices(_hwnd);
         _native.SetAspect(DesignAspect);
 
-        // 初始尺寸：优先恢复上次记住的位置与尺寸，并经离屏自救钳位到当前工作区；首次启动自动居中
-        var work = _native.GetCurrentMonitorWorkArea();
-        var scale = _native.GetDpiScale();
+        // 初始尺寸：优先按上次所在显示器与原比例恢复（绝不强压 9:16 缩成小窗）；首次启动或尺寸过小时使用当前屏最舒适默认尺寸
         var p = _settings.Prefs;
         IntRect initRect;
         if (p.WindowW is > 200 && p.WindowH is > 150 && p.WindowX.HasValue && p.WindowY.HasValue)
         {
             var saved = new IntRect(p.WindowX.Value, p.WindowY.Value, p.WindowX.Value + p.WindowW.Value, p.WindowY.Value + p.WindowH.Value);
-            initRect = AdaptiveLayoutMath.ClampToWorkArea(saved, work, DesignAspect, scale);
+            var (targetWork, targetScale) = _native.GetMonitorWorkAreaAndScaleForRect(saved);
+            var savedAspect = p.FitWindow
+                ? Math.Clamp((double)saved.Width / saved.Height, 0.4, 2.5)
+                : DesignAspect;
+            _appliedVideoAspect = savedAspect;
+            _native.SetAspect(savedAspect);
+            var (minLogW, minLogH) = AspectRatioMath.ComputeMinLogicalSize(savedAspect);
+            var minPxW = (int)Math.Round(minLogW * targetScale);
+            var minPxH = (int)Math.Round(minLogH * targetScale);
+            // 若旧版本已将上次窗口压扁到最小尺寸底线，自动恢复为目标屏最舒适默认尺寸
+            initRect = (saved.Width <= minPxW + 8 && saved.Height <= minPxH + 8)
+                ? AdaptiveLayoutMath.ComputeInitialWindowRect(targetWork, targetScale, savedAspect)
+                : AdaptiveLayoutMath.ClampToWorkArea(saved, targetWork, savedAspect, targetScale);
         }
         else
         {
+            var work = _native.GetCurrentMonitorWorkArea();
+            var scale = _native.GetDpiScale();
             initRect = AdaptiveLayoutMath.ComputeInitialWindowRect(work, scale, DesignAspect);
         }
+        // 先移至目标屏触发对应 DPI 切换，再精确设尺寸，防止跨屏恢复时被 WM_DPICHANGED 二次缩放
+        _appWindow.Move(new PointInt32(initRect.Left, initRect.Top));
         _appWindow.MoveAndResize(new RectInt32(initRect.Left, initRect.Top, initRect.Width, initRect.Height));
 
         _appWindow.Closing += OnAppWindowClosing;
@@ -1010,26 +1024,9 @@ public sealed partial class MainWindow : Window
         var pos = _appWindow.Position;
         var work = _native.GetCurrentMonitorWorkArea();
         var scale = _native.GetDpiScale();
-        var (minLogW, minLogH) = AspectRatioMath.ComputeMinLogicalSize(aspect);
-
-        var h = Math.Clamp(cur.Height, (int)(minLogH * scale), work.Height);
-        var w = (int)Math.Round(h * aspect);
-        if (w > work.Width)
-        {
-            w = work.Width;
-            h = (int)Math.Round(w / aspect);
-        }
-        if (w < minLogW * scale)
-        {
-            w = (int)Math.Round(minLogW * scale);
-            h = (int)Math.Round(w / aspect);
-        }
-
-        var cx = pos.X + cur.Width / 2;
-        var cy = pos.Y + cur.Height / 2;
-        var nx = Math.Clamp(cx - w / 2, work.Left, Math.Max(work.Left, work.Right - w));
-        var ny = Math.Clamp(cy - h / 2, work.Top, Math.Max(work.Top, work.Bottom - h));
-        _appWindow.MoveAndResize(new RectInt32(nx, ny, w, h));
+        var currentRect = new IntRect(pos.X, pos.Y, pos.X + cur.Width, pos.Y + cur.Height);
+        var next = AdaptiveLayoutMath.FitWindowForNewAspect(currentRect, work, aspect, scale);
+        _appWindow.MoveAndResize(new RectInt32(next.Left, next.Top, next.Width, next.Height));
         _fitHeightMode = false;
     }
 
