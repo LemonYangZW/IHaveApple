@@ -20,27 +20,52 @@ public sealed class OhgdProcessHost : IDisposable
     private string _activeCacheDir = "";
     private bool _disposed;
 
+    // 最近一次确认守护进程健康的时刻（Environment.TickCount64），0 = 未确认。
+    // 每个接口请求之前都会走 EnsureRunningAsync：进程还活着且刚确认过健康时直接放行，
+    // 不再为每个请求排队做一次 HTTP 探活。
+    private long _lastHealthyTick;
+    private const int HealthyTrustMs = 5000;
+    private const int HealthRetries = 3;
+
     public string? ResolvedExePath { get; private set; }
 
     public async Task<bool> EnsureRunningAsync(string videoCacheDir, int maxCacheMB = 2048, CancellationToken ct = default)
     {
+        if (IsRecentlyHealthy(videoCacheDir)) return true;
+
         await _gate.WaitAsync(ct);
         try
         {
+            if (IsRecentlyHealthy(videoCacheDir)) return true; // 排队期间别的请求已经确认过了
+
             Directory.CreateDirectory(videoCacheDir);
 
+            var sameDir = string.IsNullOrEmpty(_activeCacheDir) || string.Equals(_activeCacheDir, videoCacheDir, StringComparison.OrdinalIgnoreCase);
+            var healthy = await IsHealthyAsync(ct);
+
+            // 自己拉起的进程还活着却没按时应答，多半只是一时忙（整集解密、磁盘抖动）。
+            // 一次超时就杀掉重启会连带掐断正在播的流和下载中的缓存，所以先多问几次。
+            for (var i = 0; !healthy && sameDir && IsProcessAlive(_process) && i < HealthRetries; i++)
+            {
+                await Task.Delay(400, ct);
+                healthy = await IsHealthyAsync(ct);
+            }
+
             // 若已在运行且缓存目录未变，直接复用
-            if (await IsHealthyAsync(ct) &&
-                (string.IsNullOrEmpty(_activeCacheDir) || string.Equals(_activeCacheDir, videoCacheDir, StringComparison.OrdinalIgnoreCase)))
+            if (healthy && sameDir)
             {
                 _activeCacheDir = videoCacheDir;
+                Volatile.Write(ref _lastHealthyTick, Environment.TickCount64);
                 return true;
             }
 
-            if (_process is not null && !_process.HasExited)
+            if (IsProcessAlive(_process))
             {
-                StopLocked();
+                AppLogger.Warn(sameDir
+                    ? $"[ohgd] 连续 {HealthRetries + 1} 次健康检查无应答，重启守护进程"
+                    : "[ohgd] 缓存目录已变更，重启守护进程");
             }
+            StopLocked(); // 已退出的旧进程对象也在这里释放
 
             var exe = FindOhgdExecutable();
             if (exe is null)
@@ -99,8 +124,12 @@ public sealed class OhgdProcessHost : IDisposable
             var capturedMaxMb = maxCacheMB;
             proc.Exited += (_, _) =>
             {
-                if (_disposed) return;
-                AppLogger.Warn($"[ohgd] 进程意外退出 (code={proc.ExitCode})，1.5 秒后自动拉起");
+                // 主动停止（换缓存目录 / 探活失败重启 / 退出）时 _process 已被换掉，不是意外退出
+                if (_disposed || !ReferenceEquals(_process, proc)) return;
+                Volatile.Write(ref _lastHealthyTick, 0);
+                var code = 0;
+                try { code = proc.ExitCode; } catch { }
+                AppLogger.Warn($"[ohgd] 进程意外退出 (code={code})，1.5 秒后自动拉起");
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(1500);
@@ -111,35 +140,59 @@ public sealed class OhgdProcessHost : IDisposable
                 });
             };
 
-            // 异步消费日志防止缓冲区满阻塞子进程
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    while (!proc.StandardError.EndOfStream)
-                    {
-                        var line = await proc.StandardError.ReadLineAsync();
-                        if (line is not null) Debug.WriteLine("[ohgd] " + line);
-                    }
-                }
-                catch { }
-            });
+            // 异步消费日志防止缓冲区满阻塞子进程。两个管道都重定向了，就都要读走：
+            // 只读 stderr 的话，子进程往 stdout 写满 4KB 管道缓冲后会整个卡住。
+            _ = DrainAsync(proc.StandardError);
+            _ = DrainAsync(proc.StandardOutput);
 
             // 轮询 /v1/health 等待就绪（最多 10 秒）
             for (var i = 0; i < 40; i++)
             {
                 ct.ThrowIfCancellationRequested();
                 if (proc.HasExited) return false;
-                if (await IsHealthyAsync(ct)) return true;
+                if (await IsHealthyAsync(ct))
+                {
+                    Volatile.Write(ref _lastHealthyTick, Environment.TickCount64);
+                    return true;
+                }
                 await Task.Delay(250, ct);
             }
 
-            return await IsHealthyAsync(ct);
+            if (!await IsHealthyAsync(ct)) return false;
+            Volatile.Write(ref _lastHealthyTick, Environment.TickCount64);
+            return true;
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    private bool IsRecentlyHealthy(string videoCacheDir)
+    {
+        var last = Volatile.Read(ref _lastHealthyTick);
+        if (_disposed || last == 0 || Environment.TickCount64 - last > HealthyTrustMs) return false;
+        if (!string.Equals(_activeCacheDir, videoCacheDir, StringComparison.OrdinalIgnoreCase)) return false;
+        // _process 为空说明用的是外部已在运行的守护进程（开发时手动起的）：没有进程句柄可看，只按时间信任
+        var proc = _process;
+        return proc is null || IsProcessAlive(proc);
+    }
+
+    private static bool IsProcessAlive(Process? proc)
+    {
+        if (proc is null) return false;
+        try { return !proc.HasExited; }
+        catch { return false; } // 已被 Dispose
+    }
+
+    private static async Task DrainAsync(StreamReader reader)
+    {
+        try
+        {
+            while (await reader.ReadLineAsync() is { } line)
+                Debug.WriteLine("[ohgd] " + line);
+        }
+        catch { }
     }
 
     public async Task<bool> IsHealthyAsync(CancellationToken ct = default)
@@ -207,20 +260,22 @@ public sealed class OhgdProcessHost : IDisposable
 
     private void StopLocked()
     {
-        if (_process is null) return;
+        Volatile.Write(ref _lastHealthyTick, 0);
+        var proc = _process;
+        if (proc is null) return;
+        _process = null; // 先摘掉引用：Exited 回调据此分辨「主动停止」和「意外退出」
         try
         {
-            if (!_process.HasExited)
+            if (!proc.HasExited)
             {
-                _process.Kill(entireProcessTree: true);
-                _process.WaitForExit(2000);
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(2000);
             }
         }
         catch { }
         finally
         {
-            _process.Dispose();
-            _process = null;
+            proc.Dispose();
         }
     }
 

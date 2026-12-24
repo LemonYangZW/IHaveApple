@@ -27,7 +27,8 @@ func isUnplayableFourCC(fourcc []byte) bool {
 }
 
 // hasUnplayableVideoCodec 快速解析 MP4 的 moov -> trak -> mdia -> minf -> stbl -> stsd 盒，
-// 判断视频轨是否使用了常规播放器无法解码的 ByteVC2（bvc2）等私有编码（单文件耗时 < 0.1ms，零外部依赖）。
+// 判断这个缓存文件是否播不了：视频轨是 ByteVC2（bvc2）等私有编码，或者音视频轨仍是未解密的 encv / enca
+// （单文件耗时 < 0.1ms，零外部依赖）。只应对「本应是明文」的缓存文件调用。
 func hasUnplayableVideoCodec(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -103,18 +104,10 @@ func stsdHasUnplayableCodec(entries []byte) bool {
 		if isUnplayableFourCC(boxType) {
 			return true
 		}
-		// 若仍是未解密的 encv，检查其内部 sinf -> frma 原始编码
-		if bytes.Equal(boxType, []byte("encv")) && len(payload) > 78 {
-			return walkMP4Boxes(payload[78:], func(subType []byte, subPayload []byte) bool {
-				if bytes.Equal(subType, []byte("sinf")) {
-					return walkMP4Boxes(subPayload, func(t []byte, p []byte) bool {
-						return bytes.Equal(t, []byte("frma")) && len(p) >= 4 && isUnplayableFourCC(p[:4])
-					})
-				}
-				return false
-			})
-		}
-		return false
+		// 样本入口仍是 encv / enca：这个文件根本没被解密（历史版本在「同一集里只有部分档位加密」时
+		// 不取密钥，把密文原样落了盘）。这个函数只用在本应是明文的缓存文件上，所以一律判为不可播，
+		// 交给调用方删除重拉，而不是让播放器对着密文解出花屏 / 黑屏。
+		return bytes.Equal(boxType, []byte("encv")) || bytes.Equal(boxType, []byte("enca"))
 	})
 }
 
@@ -165,7 +158,7 @@ func purgeUnplayableCache(cacheDir string) int {
 		}
 	}
 	if removed > 0 {
-		log.Printf("启动缓存自愈：已自动清理 %d 个不可解码的 ByteVC2 历史缓存文件", removed)
+		log.Printf("启动缓存自愈：已自动清理 %d 个不可播放的历史缓存文件（ByteVC2 编码或未解密）", removed)
 	}
 	return removed
 }

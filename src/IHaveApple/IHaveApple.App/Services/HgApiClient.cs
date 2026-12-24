@@ -139,7 +139,12 @@ public sealed class HgApiClient : IDisposable
                     // 若磁盘分集表超过 12 小时，后台静默更新不阻塞秒开
                     if (DateTime.UtcNow - File.GetLastWriteTimeUtc(diskPath) > TimeSpan.FromHours(12))
                     {
-                        _ = Task.Run(() => RefreshEpisodesFromNetworkAsync(seriesId, diskPath, CancellationToken.None));
+                        _ = Task.Run(async () =>
+                        {
+                            // 后台静默刷新：失败（断网 / 上游 502）只记一笔，不能变成没人接的任务异常
+                            try { await RefreshEpisodesFromNetworkAsync(seriesId, diskPath, CancellationToken.None); }
+                            catch (Exception ex) { AppLogger.Warn($"[episodes] 后台刷新分集表失败 {seriesId}: {ex.Message}"); }
+                        });
                     }
                     return disk;
                 }
@@ -204,6 +209,14 @@ public sealed class HgApiClient : IDisposable
             var exact = Path.Combine(VideoCacheDir, $"{episodeId}_{requestedDefinition}.mp4");
             if (IsCompleteLocalFile(exact))
                 return (exact, requestedDefinition);
+
+            // 这一集上游没有请求的那一档、实际落盘的是别的档（ohgd 记在别名文件里）：那就是这一档能拿到的全部
+            if (TryReadDefinitionAlias(episodeId, requestedDefinition) is { } aliased)
+            {
+                var aliasedPath = Path.Combine(VideoCacheDir, $"{episodeId}_{aliased}.mp4");
+                if (IsCompleteLocalFile(aliasedPath))
+                    return (aliasedPath, aliased);
+            }
             if (strict)
                 return null;
         }
@@ -233,6 +246,57 @@ public sealed class HgApiClient : IDisposable
         return null;
     }
 
+    private static readonly TimeSpan DefinitionAliasTtl = TimeSpan.FromDays(7); // 与 ohgd 的 aliasTTL 保持一致
+
+    /// <summary>
+    /// 读取 ohgd 写下的清晰度别名（{episodeId}_{请求档}.alias，内容是实际落盘的档位）。
+    /// 文件名片段和内容都只接受字母数字，过期或不合法一律当作没有。
+    /// </summary>
+    private string? TryReadDefinitionAlias(string episodeId, string requestedDefinition)
+    {
+        if (!IsSafeCacheToken(episodeId, 64) || !IsSafeCacheToken(requestedDefinition, 16))
+            return null;
+        try
+        {
+            var fi = new FileInfo(Path.Combine(VideoCacheDir, $"{episodeId}_{requestedDefinition.ToLowerInvariant()}.alias"));
+            if (!fi.Exists || fi.Length > 16 || DateTime.UtcNow - fi.LastWriteTimeUtc > DefinitionAliasTtl)
+                return null;
+            var target = File.ReadAllText(fi.FullName).Trim();
+            if (!IsSafeCacheToken(target, 16) || string.Equals(target, requestedDefinition, StringComparison.OrdinalIgnoreCase))
+                return null;
+            return target;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsSafeCacheToken(string s, int maxLen)
+    {
+        if (string.IsNullOrEmpty(s) || s.Length > maxLen) return false;
+        foreach (var c in s)
+        {
+            if (!(char.IsAsciiLetterOrDigit(c) || c == '_' || c == '-')) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 把本地缓存文件标记为「刚播过」。ohgd 按修改时间淘汰缓存，而本地秒开是播放器直接读文件、不经过 ohgd，
+    /// 不在这里刷新的话，正在追的剧会因为「下载得早」先被清掉。10 分钟内不重复写。
+    /// </summary>
+    private static void TouchCachedFile(string path)
+    {
+        try
+        {
+            var now = DateTime.UtcNow;
+            if (now - File.GetLastWriteTimeUtc(path) > TimeSpan.FromMinutes(10))
+                File.SetLastWriteTimeUtc(path, now);
+        }
+        catch { }
+    }
+
     public bool IsEpisodeCachedLocally(string seriesId, int epIndex)
     {
         if (!_episodeCache.TryGetValue(seriesId, out var eps) || epIndex < 0 || epIndex >= eps.Count)
@@ -241,18 +305,54 @@ public sealed class HgApiClient : IDisposable
         return TryFindLocalCachedMp4(eps[epIndex].Id, def, strict: !string.IsNullOrEmpty(def)) is not null;
     }
 
-    /// <summary>返回当前剧本地已缓存的所有分集索引集合（0-based），用于选集面板已缓存标识。</summary>
-    public HashSet<int> GetCachedEpisodeIndices(string seriesId)
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, HashSet<int>> _cachedIndexSnapshots = new();
+
+    /// <summary>
+    /// 上一次扫描得到的已缓存分集集合（没扫过则为空）。纯内存读取，供选集面板打开的瞬间先画上，
+    /// 随后用 <see cref="GetCachedEpisodeIndicesAsync"/> 的结果校正。
+    /// </summary>
+    public HashSet<int> GetCachedEpisodeIndicesSnapshot(string seriesId)
+        => _cachedIndexSnapshots.TryGetValue(seriesId, out var snap) ? new HashSet<int>(snap) : [];
+
+    /// <summary>
+    /// 返回当前剧本地已缓存的所有分集索引集合（0-based），用于选集面板已缓存标识。
+    /// 在线程池上把缓存目录整个列一遍（一次目录枚举，大小随目录项一起拿到），
+    /// 而不是在界面线程上对每一集做几次文件探测再开文件读编码：上百集的剧打开选集面板不再卡一下。
+    /// 这里只读不删；不可解码的旧缓存仍由真正起播时的检查负责清理。
+    /// </summary>
+    public Task<HashSet<int>> GetCachedEpisodeIndicesAsync(string seriesId)
     {
-        var set = new HashSet<int>();
         if (!_episodeCache.TryGetValue(seriesId, out var eps) || eps.Count == 0)
-            return set;
-        for (var i = 0; i < eps.Count; i++)
+            return Task.FromResult(new HashSet<int>());
+
+        var dir = VideoCacheDir;
+        return Task.Run(() =>
         {
-            if (TryFindLocalCachedMp4(eps[i].Id, _settings.Prefs.DefinitionParam, strict: false) is not null)
-                set.Add(i);
-        }
-        return set;
+            var cachedIds = new HashSet<string>(StringComparer.Ordinal);
+            try
+            {
+                var info = new DirectoryInfo(dir);
+                if (info.Exists)
+                {
+                    foreach (var file in info.EnumerateFiles("*.mp4"))
+                    {
+                        if (file.Length <= 32 * 1024) continue;
+                        var name = file.Name;
+                        var sep = name.IndexOf('_');
+                        if (sep > 0) cachedIds.Add(name[..sep]);
+                    }
+                }
+            }
+            catch { }
+
+            var set = new HashSet<int>();
+            for (var i = 0; i < eps.Count; i++)
+            {
+                if (cachedIds.Contains(eps[i].Id)) set.Add(i);
+            }
+            _cachedIndexSnapshots[seriesId] = set;
+            return new HashSet<int>(set);
+        });
     }
 
     public async Task<List<SuggestionItem>> SuggestAsync(string prefix, CancellationToken ct = default)
@@ -690,7 +790,7 @@ public sealed class HgApiClient : IDisposable
 
     /// <summary>
     /// 快速解析本地 MP4 的 moov/stsd 盒，检测常规 libmpv 无法解码的 ByteVC2（bvc2/vvc1/vvi1）轨道，
-    /// 防止命中旧版黑屏缓存文件（单文件 &lt; 0.1ms）。
+    /// 以及从未被解密的 encv / enca 轨道，防止命中旧版黑屏缓存文件（单文件 &lt; 0.1ms）。
     /// </summary>
     internal static bool HasUnplayableMp4Codec(string path)
     {
@@ -798,34 +898,10 @@ public sealed class HgApiClient : IDisposable
             var t = entries.Slice(pos + 4, 4);
             if (IsUnplayableFourCC(t)) return true;
 
-            if (t[0] == 'e' && t[1] == 'n' && t[2] == 'c' && t[3] == 'v' && boxSize - hdrSize > 78)
-            {
-                var sub = entries.Slice(pos + hdrSize + 78, (int)(boxSize - hdrSize - 78));
-                if (EncvSinfHasUnplayableFrma(sub)) return true;
-            }
-            pos += (int)boxSize;
-        }
-        return false;
-    }
-
-    private static bool EncvSinfHasUnplayableFrma(ReadOnlySpan<byte> buf)
-    {
-        int pos = 0;
-        while (pos + 8 <= buf.Length)
-        {
-            long boxSize = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buf.Slice(pos, 4));
-            int hdrSize = 8;
-            if (boxSize < hdrSize || pos + boxSize > buf.Length) return false;
-            var t = buf.Slice(pos + 4, 4);
-            var payload = buf.Slice(pos + hdrSize, (int)(boxSize - hdrSize));
-            if (t[0] == 's' && t[1] == 'i' && t[2] == 'n' && t[3] == 'f')
-            {
-                if (EncvSinfHasUnplayableFrma(payload)) return true;
-            }
-            else if (t[0] == 'f' && t[1] == 'r' && t[2] == 'm' && t[3] == 'a' && payload.Length >= 4)
-            {
-                if (IsUnplayableFourCC(payload[..4])) return true;
-            }
+            // 样本入口仍是 encv / enca：这个缓存文件从未被解密（旧版 ohgd 在"同一集只有部分档位加密"时
+            // 会把密文原样落盘），播出来没有画面、且会瞬间"播完"跳到下一集。一律判为不可播，删除重拉。
+            if (t[0] == 'e' && t[1] == 'n' && t[2] == 'c' && (t[3] == 'v' || t[3] == 'a'))
+                return true;
             pos += (int)boxSize;
         }
         return false;
@@ -851,6 +927,7 @@ public sealed class HgApiClient : IDisposable
         var local = TryFindLocalCachedMp4(ep.Id, definition, strict);
         if (local is not null)
         {
+            TouchCachedFile(local.Value.Path);
             return new PlayResponse
             {
                 EpisodeId = ep.Id,
@@ -894,6 +971,7 @@ public sealed class HgApiClient : IDisposable
         var fallback = TryFindLocalCachedMp4(ep.Id, "", strict: false);
         if (fallback is not null)
         {
+            TouchCachedFile(fallback.Value.Path);
             return new PlayResponse
             {
                 EpisodeId = ep.Id,
@@ -908,16 +986,27 @@ public sealed class HgApiClient : IDisposable
         throw lastErr ?? new InvalidOperationException("取流失败");
     }
 
-    public async Task<bool> WaitForCachedAsync(string episodeId, string definition, int timeoutSeconds = 35, CancellationToken ct = default)
+    /// <param name="foreground">
+    /// true 表示用户正等着播这一集（续播定位 / 拖进度）：让 ohgd 把它从后台预热队列里提出来立刻下载，
+    /// 否则当前集会排在预载的后几集后面。后台预载、批量离线缓存保持默认的 false。
+    /// </param>
+    public async Task<bool> WaitForCachedAsync(string episodeId, string definition, int timeoutSeconds = 35, CancellationToken ct = default, bool foreground = false)
     {
         var strictCheck = !string.IsNullOrEmpty(definition);
         if (TryFindLocalCachedMp4(episodeId, definition, strict: strictCheck) is not null)
             return true;
 
+        string BuildPrewarmUrl(string def)
+        {
+            var q = new List<string>();
+            if (!string.IsNullOrEmpty(def)) q.Add($"definition={Uri.EscapeDataString(def)}");
+            if (foreground) q.Add("priority=1");
+            var u = $"{OhgdProcessHost.BaseUrl}/v1/cache/prewarm/{Uri.EscapeDataString(episodeId)}";
+            return q.Count > 0 ? $"{u}?{string.Join("&", q)}" : u;
+        }
+
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
-        var url = $"{OhgdProcessHost.BaseUrl}/v1/cache/prewarm/{Uri.EscapeDataString(episodeId)}";
-        if (!string.IsNullOrEmpty(definition))
-            url += $"?definition={Uri.EscapeDataString(definition)}";
+        var url = BuildPrewarmUrl(definition);
 
         var tick = 0;
         var consecutiveErrors = 0;
@@ -943,7 +1032,7 @@ public sealed class HgApiClient : IDisposable
                         {
                             definition = resp.Definition;
                             strictCheck = true;
-                            url = $"{OhgdProcessHost.BaseUrl}/v1/cache/prewarm/{Uri.EscapeDataString(episodeId)}?definition={Uri.EscapeDataString(definition)}";
+                            url = BuildPrewarmUrl(definition);
                         }
                     }
                 }

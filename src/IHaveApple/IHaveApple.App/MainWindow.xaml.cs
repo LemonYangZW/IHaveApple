@@ -48,6 +48,8 @@ public sealed partial class MainWindow : Window
     private int _currentEpIndex;
     private bool _dramaMode;
     private bool _currentStreamCached;
+    // 因持续掉帧被临时降到 Eco 之前的画质档；null 表示没有降档
+    private VideoQualityPreset? _autoEcoFromPreset;
     private string _currentEpisodeId = "";
     private double _appliedVideoAspect = DesignAspect;
     private bool _fitHeightMode;
@@ -67,6 +69,10 @@ public sealed partial class MainWindow : Window
     private int _prefetchCheckedEp = -1;
     private CancellationTokenSource? _playCts;
     private long _playSeq;
+    // 播放器里装的是否就是 _currentDrama / _currentEpIndex 这一集。
+    // 切集、切剧后到新流 Load 之前为 false：这段时间 _player.Position 还是旧集的，不能拿来存档或续播。
+    private bool _playerHoldsCurrent;
+    private double _requestedStartPos;
     private int _errorRetryCount;
     private bool _waitingForNetworkRecovery;
     private double _pendingResumePos;
@@ -212,13 +218,15 @@ public sealed partial class MainWindow : Window
         _player.VideoSizeChanged += OnVideoSizeChanged;
         _player.Ended += OnPlaybackEnded;
         _player.ErrorOccurred += OnPlaybackError;
+        _player.VideoUnavailable += OnVideoUnavailable;
+        _player.SustainedFrameDrops += OnSustainedFrameDrops;
         _player.HwdecChanged += hw => SettingsOverlay.UpdateGpuStatus(hw);
 
         // 12 秒缓冲死锁看门狗：流卡死时自动重取并原位续播
         _stallWatchdog.Tick += (_, _) =>
         {
             _stallWatchdog.Stop();
-            if (_currentDrama is not null && !_player.IsPaused && _errorRetryCount < 3)
+            if (_currentDrama is not null && _playerHoldsCurrent && !_player.IsPaused && _errorRetryCount < 3)
             {
                 _errorRetryCount++;
                 AppLogger.Warn($"[watchdog] 缓冲超时 12s，触发第 {_errorRetryCount} 次自愈重载");
@@ -398,6 +406,10 @@ public sealed partial class MainWindow : Window
     {
         SaveCurrentProgress();
 
+        var (previewEp, _) = _settings.ComputeResumePoint(drama.Id, drama.EpisodeCount);
+        var previewCached = _api.IsEpisodeCachedLocally(drama.Id, previewEp);
+        DetachPlayerFromCurrent(nextIsLocal: previewCached);
+
         _currentDrama = drama;
         _dramaMode = enterFullSeries;
         _heldAtEnd = false;
@@ -410,8 +422,7 @@ public sealed partial class MainWindow : Window
         UpdateDramaChromeUi();
         InfoDramaRichMeta.Visibility = Visibility.Collapsed;
         _ = LoadSeriesRichMetaAsync(drama.Id);
-        var (previewEp, _) = _settings.ComputeResumePoint(drama.Id, drama.EpisodeCount);
-        if (!_api.IsEpisodeCachedLocally(drama.Id, previewEp))
+        if (!previewCached)
             ShowLoadingDelayed($"正在载入《{drama.Title}》...");
 
         try
@@ -442,6 +453,7 @@ public sealed partial class MainWindow : Window
             return;
 
         SaveCurrentProgress();
+        DetachPlayerFromCurrent(nextIsLocal: _api.IsEpisodeCachedLocally(_currentDrama.Id, epIndex));
         _currentEpIndex = epIndex;
         _heldAtEnd = false;
         _prefetchCheckedEp = -1;
@@ -452,11 +464,32 @@ public sealed partial class MainWindow : Window
         await PlayEpisodeAsync(epIndex, 0);
     }
 
+    /// <summary>
+    /// 播放目标（剧 / 集）已经换了、新流还没 Load：让播放器与「当前集」脱钩。
+    /// 不脱钩的话，解析新集期间旧片照常播放，会出三种错：
+    /// 定时存档把旧片进度记到新集号上；旧片恰好播完触发自动下一集而跳集；旧片出错触发对新集的重试。
+    /// </summary>
+    private void DetachPlayerFromCurrent(bool nextIsLocal)
+    {
+        _playerHoldsCurrent = false;
+        _requestedStartPos = 0;
+        Interlocked.Increment(ref _playSeq); // 作废还在路上的延迟重试
+        _playCts?.Cancel();
+        _saveTimer.Stop();
+        _stallWatchdog.Stop();
+
+        if (nextIsLocal)
+            _player.InvalidatePending(); // 本地秒开：保留旧画面到新流接上，只作废旧流事件，避免每次换集黑一下
+        else
+            _player.Stop();              // 要走网络：立刻停掉旧片的画面和声音
+    }
+
     private async Task PlayEpisodeAsync(int epIndex, double startPosition)
     {
         if (_currentDrama is null) return;
 
         var seq = Interlocked.Increment(ref _playSeq);
+        _requestedStartPos = startPosition;
         _playCts?.Cancel();
         _playCts = new CancellationTokenSource();
         var ct = _playCts.Token;
@@ -507,7 +540,7 @@ public sealed partial class MainWindow : Window
             if (startPosition > 3 && !play.Cached)
             {
                 ShowLoading("正在定位续播进度...");
-                var ready = await _api.WaitForCachedAsync(play.EpisodeId, play.Definition, 15, ct);
+                var ready = await _api.WaitForCachedAsync(play.EpisodeId, play.Definition, 15, ct, foreground: true);
                 if (ct.IsCancellationRequested || seq != _playSeq) return;
                 _currentStreamCached = ready;
             }
@@ -518,6 +551,7 @@ public sealed partial class MainWindow : Window
             _player.SetMuted(_muted);
             _player.SetSpeed(_settings.Prefs.Speed);
             _player.Load(play.StreamUrl, startPosition, autoPlay: true);
+            _playerHoldsCurrent = true;
 
             ShowTitleCard(epIndex + 1);
             _smtc.UpdateMetadata(_currentDrama.Title, $"第 {epIndex + 1} 集", _currentDrama.LocalCoverPath ?? _currentDrama.CoverUrl);
@@ -785,12 +819,14 @@ public sealed partial class MainWindow : Window
             var delayMs = _errorRetryCount * 800;
             AppLogger.Warn($"[recover] 播放出错 ({msg})，{delayMs}ms 后执行第 {_errorRetryCount} 次自动续播 @{resumePos:0.0}s");
             ShowToast($"流连接中断，正在自动重连 ({_errorRetryCount}/3)...");
+            var seqAtError = Interlocked.Read(ref _playSeq);
             _ = Task.Run(async () =>
             {
                 await Task.Delay(delayMs);
                 DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (_currentDrama is not null)
+                    // 等待期间用户已经换了集 / 换了剧：这次重试连同它的续播位置都作废
+                    if (_currentDrama is not null && Interlocked.Read(ref _playSeq) == seqAtError)
                         _ = PlayEpisodeAsync(_currentEpIndex, resumePos);
                 });
             });
@@ -800,6 +836,40 @@ public sealed partial class MainWindow : Window
         ErrorReasonText.Text = string.IsNullOrWhiteSpace(msg) ? "网络波动或片源临时不可用" : msg;
         ErrorOverlay.Visibility = Visibility.Visible;
         FadeChrome(visible: true);
+    }
+
+    /// <summary>
+    /// 有声音没画面：解码器或渲染器没起来。重连救不了它（同一个文件再载一次还是一样），
+    /// 所以不走自动重试，直接停下来把原因摆给用户，由用户选重试 / 换清晰度。
+    /// </summary>
+    private void OnVideoUnavailable(string detail)
+    {
+        _stallWatchdog.Stop();
+        _saveTimer.Stop();
+        _player.SetPaused(true);
+        HideLoading();
+        PausedCenterBadge.Visibility = Visibility.Collapsed;
+        ErrorReasonText.Text = string.IsNullOrWhiteSpace(detail)
+            ? "这一集的画面无法解码（只有声音）。可以重试，或切到 720P 再试"
+            : $"这一集的画面无法解码（只有声音）：{detail}";
+        ErrorOverlay.Visibility = Visibility.Visible;
+        FadeChrome(visible: true);
+    }
+
+    /// <summary>
+    /// 正常倍速下持续掉帧：说明当前画质档对这台机器的显卡太重。本次运行临时降到「极速省电」，
+    /// 不改用户在设置里保存的选择；用户之后手动换档会解除这个临时降档。
+    /// </summary>
+    private void OnSustainedFrameDrops(int dropped)
+    {
+        if (_player.ActivePreset == VideoQualityPreset.Eco) return;
+        // 窗口最小化 / 老板键隐藏时系统会节流画面提交，那种掉帧不是性能问题
+        if (_bossHidden || _appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized }) return;
+
+        _autoEcoFromPreset = _player.ActivePreset;
+        AppLogger.Warn($"[perf] 持续掉帧 {dropped}，本次运行由 {_autoEcoFromPreset} 临时降到 Eco");
+        _player.SetQualityPreset(VideoQualityPreset.Eco);
+        ShowToast("画面掉帧较多，本次已临时切到「极速省电」画质");
     }
 
     private void OnVideoSizeChanged(int vw, int vh)
@@ -1152,6 +1222,7 @@ public sealed partial class MainWindow : Window
     {
         SaveCurrentProgress();
         PersistCurrentWindowBounds();
+        _settings.Flush(); // 平时存档是后台合并写盘，退出前必须同步落一次
         NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
         _playCts?.Cancel();
         _idleTimer.Stop();
@@ -1170,7 +1241,12 @@ public sealed partial class MainWindow : Window
     private void ApplyPreferencesToRuntime()
     {
         var p = _settings.Prefs;
-        _player.SetQualityPreset(MpvPlayerService.ParsePreset(p.VideoPreset));
+        var prefPreset = MpvPlayerService.ParsePreset(p.VideoPreset);
+        if (_autoEcoFromPreset is { } degradedFrom && degradedFrom != prefPreset)
+            _autoEcoFromPreset = null; // 用户在设置里换了档：以用户的新选择为准
+        // 偏好里任何一项变化都会走到这里（音量、弹幕……），画质档没变就不要重设十几个渲染属性
+        if (_autoEcoFromPreset is null && _player.ActivePreset != prefPreset)
+            _player.SetQualityPreset(prefPreset);
         _player.SetVolume(p.Volume);
         _player.SetSpeed(p.Speed);
         DanmakuLayer.SetPlaybackSpeed(p.Speed);
@@ -1389,9 +1465,13 @@ public sealed partial class MainWindow : Window
             : $"{ts.Minutes:00}:{ts.Seconds:00}";
     }
 
+    /// <summary>重载当前集（换清晰度 / 手动重试）时该从哪里接着播。新集还没 Load 时不能读播放器里上一集的位置。</summary>
+    private double ResumePositionForReload() => _playerHoldsCurrent ? _player.Position : _requestedStartPos;
+
     private void SaveCurrentProgress()
     {
-        if (_currentDrama is null) return;
+        // 新集还没 Load 时播放器里的位置属于上一集，存下去会把进度记串
+        if (_currentDrama is null || !_playerHoldsCurrent) return;
         _settings.SaveProgress(_currentDrama, _currentDrama.Id, _currentEpIndex, _player.Position, SeekSlider.Maximum, markListed: _dramaMode);
     }
 
@@ -1526,7 +1606,7 @@ public sealed partial class MainWindow : Window
         QualityBtn.Content = quality;
         ShowToast($"正在切换清晰度：{quality}");
         if (_currentDrama is not null)
-            _ = PlayEpisodeAsync(_currentEpIndex, _player.Position);
+            _ = PlayEpisodeAsync(_currentEpIndex, ResumePositionForReload());
     }
 
     private void OpenEpisodeSheet()
@@ -1539,12 +1619,29 @@ public sealed partial class MainWindow : Window
             SchedulePreloadAhead();
         }
         var frac = SeekSlider.Maximum > 0 ? _player.Position / SeekSlider.Maximum : 0;
-        var cachedSet = _api.GetCachedEpisodeIndices(_currentDrama.Id);
+        // 面板先用上次的缓存标记立刻打开，磁盘扫描放到后台，扫完再校正标记
+        var cachedSet = _api.GetCachedEpisodeIndicesSnapshot(_currentDrama.Id);
         var (hotSet, newSet) = _api.GetEpisodeBadges(_currentDrama.Id);
         EpisodeSheet.Open(_currentDrama.EpisodeCount, _currentEpIndex, frac, cachedSet, hotSet, newSet);
+        _ = RefreshEpisodeSheetCacheMarksAsync(_currentDrama.Id);
         ControlsBarGrid.Background = (Brush)Application.Current.Resources["ScrimDeepBrush"];
         UpdateDramaChromeUi();
         FadeChrome(visible: true);
+    }
+
+    private async Task RefreshEpisodeSheetCacheMarksAsync(string dramaId)
+    {
+        try
+        {
+            var cached = await _api.GetCachedEpisodeIndicesAsync(dramaId);
+            // 扫描期间用户可能已经关了面板或换了剧
+            if (EpisodeSheet.IsOpen && _currentDrama?.Id == dramaId)
+                EpisodeSheet.UpdateCachedIndices(cached);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[episodes] 刷新已缓存标记失败: {ex.Message}");
+        }
     }
 
     private void CloseEpisodeSheet()
@@ -1746,16 +1843,18 @@ public sealed partial class MainWindow : Window
         UpdateTimecode(clamped, SeekSlider.Maximum);
         DanmakuLayer.SyncPosition(clamped);
 
-        if (_currentStreamCached || string.IsNullOrEmpty(_currentEpisodeId))
+        // 本地文件、以及支持按字节范围读取的边下边播流都可以直接拖：没下到的位置由守护进程等数据到了再给。
+        // 只有转封装兜底的流（不支持范围读取）才需要等整集落盘后重载。
+        if (_currentStreamCached || string.IsNullOrEmpty(_currentEpisodeId) || _player.CanSeekDirectly)
         {
             _player.Seek(clamped);
             return;
         }
 
-        // 未落盘实时流：等待本地缓存就绪后精准定位
+        // 不可拖动的实时流：等待本地缓存就绪后精准定位
         ShowToast("正在就绪本地缓存以跳转进度...");
         _seekLockDeadlineMs = Environment.TickCount64 + 16000;
-        var ready = await _api.WaitForCachedAsync(_currentEpisodeId, _settings.Prefs.DefinitionParam, 15);
+        var ready = await _api.WaitForCachedAsync(_currentEpisodeId, _settings.Prefs.DefinitionParam, 15, foreground: true);
         if (ready && _currentDrama is not null)
         {
             _currentStreamCached = true;
@@ -1964,13 +2063,11 @@ public sealed partial class MainWindow : Window
             var prog = new Progress<(int Done, int Total)>(p =>
             {
                 EpisodeSheet.SetBatchCacheStatus($"缓存 {p.Done}/{p.Total}", busy: true);
-                if (_currentDrama?.Id == dramaId)
-                    EpisodeSheet.UpdateCachedIndices(_api.GetCachedEpisodeIndices(dramaId));
+                _ = RefreshEpisodeSheetCacheMarksAsync(dramaId);
             });
             var (done, total) = await _api.CacheBatchEpisodesAsync(dramaId, _currentEpIndex, 20, prog);
             EpisodeSheet.SetBatchCacheStatus(null, busy: false);
-            if (_currentDrama?.Id == dramaId)
-                EpisodeSheet.UpdateCachedIndices(_api.GetCachedEpisodeIndices(dramaId));
+            await RefreshEpisodeSheetCacheMarksAsync(dramaId);
             ShowToast($"离线缓存完成：已就绪 {done}/{total} 集，断网可秒播");
         }
         catch (OperationCanceledException)
@@ -1989,7 +2086,7 @@ public sealed partial class MainWindow : Window
         _errorRetryCount = 0;
         ErrorOverlay.Visibility = Visibility.Collapsed;
         if (_currentDrama is not null)
-            _ = PlayEpisodeAsync(_currentEpIndex, _player.Position);
+            _ = PlayEpisodeAsync(_currentEpIndex, ResumePositionForReload());
     }
 
     private void OnErrorFallback720Clicked(object sender, RoutedEventArgs e)
@@ -2008,7 +2105,7 @@ public sealed partial class MainWindow : Window
             await _api.ResetDeviceAsync();
             _errorRetryCount = 0;
             if (_currentDrama is not null)
-                await PlayEpisodeAsync(_currentEpIndex, _player.Position);
+                await PlayEpisodeAsync(_currentEpIndex, ResumePositionForReload());
         }
         catch (Exception ex)
         {

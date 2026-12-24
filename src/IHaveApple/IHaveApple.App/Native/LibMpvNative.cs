@@ -28,6 +28,11 @@ internal static partial class LibMpvNative
     public const int MpvEventPlaybackRestart = 21;
     public const int MpvEventPropertyChange = 22;
 
+    // mpv_log_level：数值越小越严重
+    public const int MpvLogLevelFatal = 10;
+    public const int MpvLogLevelError = 20;
+    public const int MpvLogLevelWarn = 30;
+
     public const int MpvEndFileReasonEof = 0;
     public const int MpvEndFileReasonStop = 2;
     public const int MpvEndFileReasonQuit = 3;
@@ -82,6 +87,15 @@ internal static partial class LibMpvNative
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct MpvLogMessageData
+    {
+        public IntPtr Prefix;
+        public IntPtr Level;
+        public IntPtr Text;
+        public int LogLevel;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct MpvEndFileData
     {
         public int Reason;
@@ -132,6 +146,9 @@ internal static partial class LibMpvNative
 
     [LibraryImport(DllName, EntryPoint = "mpv_observe_property", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int ObserveProperty(IntPtr ctx, ulong replyUserdata, string name, int format);
+
+    [LibraryImport(DllName, EntryPoint = "mpv_request_log_messages", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int RequestLogMessages(IntPtr ctx, string minLevel);
 
     [LibraryImport(DllName, EntryPoint = "mpv_command_string", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int CommandString(IntPtr ctx, string args);

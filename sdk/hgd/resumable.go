@@ -52,6 +52,28 @@ func newResilientDownloadClient(readStallTimeout time.Duration) *http.Client {
 // downloadWithResume 支持 HTTP Range 断点续传、卡死连接自断与指数退避重试。
 // 弱网下下载到一半断开时不会丢弃已下字节，直接从断点继续拉取直至完整性校验通过。
 func downloadWithResume(ctx context.Context, client *http.Client, url, tmpPath string, maxAttempts int) error {
+	return downloadWithResumeProgress(ctx, client, url, tmpPath, maxAttempts, nil)
+}
+
+// progressWriter 在每次写盘成功后通报「已落盘字节数 / 总长度」。
+type progressWriter struct {
+	w           io.Writer
+	have, total int64
+	report      func(have, total int64)
+}
+
+func (p *progressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if n > 0 {
+		p.have += int64(n)
+		p.report(p.have, p.total)
+	}
+	return n, err
+}
+
+// downloadWithResumeProgress 与 downloadWithResume 相同，另外在每次写盘后回调 onProgress，
+// 供「边下边播」得知 tmpPath 里已有多少字节可读。被迫从头重下时 have 会从 0 重新增长。
+func downloadWithResumeProgress(ctx context.Context, client *http.Client, url, tmpPath string, maxAttempts int, onProgress func(have, total int64)) error {
 	if maxAttempts <= 0 {
 		maxAttempts = 6
 	}
@@ -142,8 +164,12 @@ func downloadWithResume(ctx context.Context, client *http.Client, url, tmpPath s
 			return err
 		}
 
+		var dst io.Writer = f
+		if onProgress != nil {
+			dst = &progressWriter{w: f, have: offset, total: expectedTotal, report: onProgress}
+		}
 		buf := make([]byte, 64*1024)
-		written, copyErr := io.CopyBuffer(f, resp.Body, buf)
+		written, copyErr := io.CopyBuffer(dst, resp.Body, buf)
 		resp.Body.Close()
 		closeErr := f.Close()
 

@@ -52,6 +52,7 @@ public sealed class CoreTests
             store.SaveProgress(drama, drama.Id, epIndex: 4, pos: 96.0, dur: 100.0, markListed: true);
             Assert.True(store.ToggleFavorite(drama));
             store.AddSearchTerm("战神");
+            store.Flush(); // Save 只排队后台写盘，Flush 才保证此刻已落盘
 
             var reloaded = new SettingsStore(tempFile);
             var (ep, pos) = reloaded.ComputeResumePoint(drama.Id, 80);
@@ -129,7 +130,9 @@ public sealed class CoreTests
             store.Prefs.VideoPreset = "ultra";
             store.AddSearchTerm("神医");
             store.Save();
-            store.AddSearchTerm("战神"); // 第二次保存生成 .bak
+            store.Flush();
+            store.AddSearchTerm("战神"); // 第二次落盘生成 .bak
+            store.Flush();
 
             // 模拟断电导致主配置文件损坏
             File.WriteAllText(tempFile, "{corrupted_json!!!");
@@ -289,9 +292,11 @@ public sealed class CoreTests
             // 验证进度脏标志：相同集数且位移 < 1 秒不触发落盘
             var drama = new DramaItem { Id = "7450099999999999999", Title = "旧版追更短剧", EpisodeCount = 60 };
             store.SaveProgress(drama, drama.Id, 12, 50.0, 120.0, markListed: true);
+            store.Flush();
             var firstWrite = File.GetLastWriteTimeUtc(tempFile);
             Thread.Sleep(30);
             store.SaveProgress(drama, drama.Id, 12, 50.4, 120.0, markListed: true);
+            store.Flush();
             var secondWrite = File.GetLastWriteTimeUtc(tempFile);
             Assert.Equal(firstWrite, secondWrite);
         }
@@ -299,6 +304,49 @@ public sealed class CoreTests
         {
             if (File.Exists(tempFile)) File.Delete(tempFile);
             if (File.Exists(tempFile + ".bak")) File.Delete(tempFile + ".bak");
+        }
+    }
+
+    [Fact]
+    public void SettingsStore_SaveWritesInBackgroundAndFlushPersistsLatestSnapshot()
+    {
+        var tempFile = Path.Combine(Path.GetTempPath(), $"iha_async_{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new SettingsStore(tempFile);
+
+            // 连续多次 Save：Flush 之后磁盘上必须是最后一份，而不是中间某一份
+            for (var i = 1; i <= 50; i++)
+            {
+                store.Prefs.ControlsIdleMs = 1000 + i;
+                store.Save();
+            }
+            store.Flush();
+            Assert.Equal(1050, new SettingsStore(tempFile).Prefs.ControlsIdleMs);
+
+            // 没有待写内容时 Flush 不碰磁盘
+            var stamp = File.GetLastWriteTimeUtc(tempFile);
+            Thread.Sleep(30);
+            store.Flush();
+            Assert.Equal(stamp, File.GetLastWriteTimeUtc(tempFile));
+
+            // 不调 Flush，后台也会自己把最新状态写下去
+            store.Prefs.ControlsIdleMs = 4321;
+            store.Save();
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            var landed = false;
+            while (DateTime.UtcNow < deadline && !landed)
+            {
+                Thread.Sleep(50);
+                landed = new SettingsStore(tempFile).Prefs.ControlsIdleMs == 4321;
+            }
+            Assert.True(landed, "后台写盘 10 秒内没有落地");
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+            if (File.Exists(tempFile + ".bak")) File.Delete(tempFile + ".bak");
+            if (File.Exists(tempFile + ".tmp")) File.Delete(tempFile + ".tmp");
         }
     }
 

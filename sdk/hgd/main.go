@@ -7,7 +7,8 @@
 //   - 上游是 CENC-AES-CTR 加密 HEVC（hvc1），无 pssh，key 由 SDK 本地解包得出
 //   - 媒体参数处理交给 `ffmpeg -decryption_key`，`-c copy` 不转码，仅做 AES-NI 运算，CPU 开销很低
 //   - 缓存就绪后走标准 mp4 文件（支持 Range → 播放器可任意 seek）
-//   - 缓存未就绪时走 fragmented mp4 实时流（首帧快，不可 seek）
+//   - 缓存未就绪时边下载边解密边回传（见 livefill.go），首帧不必等整集落盘；
+//     纯 Go 路径失败且本机有 ffmpeg 时才退回 fragmented mp4 实时流（不可 seek）
 //   - /v1/cache/prewarm/ 供客户端提前预热下一集，做到滑动即播
 package main
 
@@ -28,13 +29,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/beilunyang/openhongguo/adapters"
 	"github.com/beilunyang/openhongguo/sdk"
 	"github.com/beilunyang/openhongguo/sdk/model"
-	"hgd/internal/cenc"
 )
 
 var (
@@ -69,11 +70,18 @@ type app struct {
 
 	dlClient   *http.Client
 	prewarmSem chan struct{} // 限制后台预热并发，避免弱网抢占当前播放带宽
+	fgFills    atomic.Int32  // 正在进行的前台下载数；>0 时后台预热暂停读流，把带宽让给正在播的那一集
 
 	mu          sync.Mutex
 	warming     map[string]bool          // 正在预热/流式的集
 	warmingDone map[string]chan struct{} // 同集并发下载复用
+	fills       map[string]*liveFill     // 正在下载的会话（按正式缓存路径），前台播放可直接接管
 	lastFeed    []feedItem
+
+	rmu       sync.Mutex
+	resolved  map[string]resolvedPlayback // 上游解析结果的短时缓存（按分集）
+	resolving map[string]chan struct{}    // 正在向上游解析的分集，同集并发请求合并成一次
+	resolveFn func(ctx context.Context, epID string) (*model.Playback, string, error) // 测试注入点，nil = 走上游
 }
 
 type feedItem struct {
@@ -321,8 +329,10 @@ func (a *app) handleFeed(w http.ResponseWriter, r *http.Request) {
 	a.lastFeed = items
 	a.mu.Unlock()
 
-	// 后台预热：让客户端滑到第二条时第一集已经处理完成
-	if *warmWork > 0 {
+	// 后台预热：让客户端滑到第二条时第一集已经处理完成。
+	// 只对首屏做：翻页加载（带 cursor）时用户还远没滑到那里，每翻一页就整集下载 N 部剧的第一集，
+	// 既抢正在播那一集的带宽，又把缓存里真正在追的剧挤出去。
+	if *warmWork > 0 && q.Get("cursor") == "" {
 		go a.warmFeed(items)
 	}
 
@@ -377,8 +387,8 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 			CoverURL: s.CoverURL, EpisodeCount: s.EpisodeCount,
 		})
 	}
-	// 预热前两条，命中后能直接开播
-	if len(items) > 0 && *warmWork > 0 {
+	// 预热前几条，命中后能直接开播（同样只对第一页做）
+	if len(items) > 0 && *warmWork > 0 && r.URL.Query().Get("cursor") == "" {
 		go a.warmFeed(items)
 	}
 	writeJSON(w, 200, map[string]any{
@@ -574,6 +584,7 @@ func (a *app) handleResetDevice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, "reset device failed", err)
 		return
 	}
+	a.dropAllResolved() // 换了设备身份，旧设备解析出的地址不再复用
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -749,21 +760,20 @@ func (a *app) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 502, "resolve failed", err)
 		return
 	}
-	path := a.cachePath(epID, st.Definition)
-
 	// 1) 缓存已就绪：直接当静态 mp4 服务，Range/seek 全支持
 	if a.cacheReady(epID, st.Definition) {
-		w.Header().Set("Content-Type", "video/mp4")
-		w.Header().Set("Accept-Ranges", "bytes")
-		http.ServeFile(w, r, path)
+		a.serveCached(w, r, epID, st.Definition)
 		return
 	}
 
-	// 2) 未就绪：优先使用纯 Go 内存/文件 CENC-AES-CTR 原地解密落盘（零 ffmpeg 依赖，落盘即支持任意 seek）
-	if err := a.ensureCached(r.Context(), epID, st.Definition, st.URL, key); err == nil && a.cacheReady(epID, st.Definition) {
-		w.Header().Set("Content-Type", "video/mp4")
-		w.Header().Set("Accept-Ranges", "bytes")
-		http.ServeFile(w, r, path)
+	// 2) 未就绪：以前台优先级启动（或接管已在后台进行的）下载，边下载边解密边回传。
+	//    以前这里要等整集下完才回第一个字节，弱网下播放器先超时。
+	lf := a.startFill(epID, st.Definition, st.URL, key, true)
+	if lf == nil {
+		a.serveCached(w, r, epID, st.Definition)
+		return
+	}
+	if a.serveLive(w, r, lf) {
 		return
 	}
 	if a.ff == "" {
@@ -811,7 +821,7 @@ func (a *app) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 顺带写缓存（不影响播放进度）
-	go a.fillCache(epID, st.Definition, st.URL, key)
+	a.startFill(epID, st.Definition, st.URL, key, true)
 
 	buf := make([]byte, 64*1024)
 	for {
@@ -835,17 +845,19 @@ func (a *app) handleStream(w http.ResponseWriter, r *http.Request) {
 func (a *app) handlePrewarm(w http.ResponseWriter, r *http.Request) {
 	epID := r.PathValue("episodeID")
 	def := r.URL.Query().Get("definition")
+	// priority=1：客户端正等着播这一集（续播定位 / 拖进度），不要排在后台预热队列里
+	priority := r.URL.Query().Get("priority") == "1"
 
 	// 先查本地状态（含 def="" 时的默认清晰度）：已落盘 / 正在预热都不再向上游重复解析
-	effectiveDef := def
-	if effectiveDef == "" {
-		effectiveDef = *quality
-	}
-	if effectiveDef != "" && a.cacheReady(epID, effectiveDef) {
-		writeJSON(w, 200, map[string]any{"episode_id": epID, "definition": effectiveDef, "state": "ready"})
+	// 也认清晰度别名：这一集上游没有请求的那一档、实际落盘的是别的档时，同样算就绪
+	if cachedDef, ok := a.exactCached(epID, def); ok {
+		writeJSON(w, 200, map[string]any{"episode_id": epID, "definition": cachedDef, "state": "ready"})
 		return
 	}
 	if warmingDef, ok := a.isWarming(epID, def); ok {
+		if priority {
+			a.promoteFill(epID, warmingDef)
+		}
 		writeJSON(w, 202, map[string]any{"episode_id": epID, "definition": warmingDef, "state": "warming"})
 		return
 	}
@@ -860,7 +872,7 @@ func (a *app) handlePrewarm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"episode_id": epID, "definition": st.Definition, "state": "ready"})
 		return
 	}
-	a.startFillCacheBackground(epID, st.Definition, st.URL, key)
+	a.startFill(epID, st.Definition, st.URL, key, priority)
 	writeJSON(w, 202, map[string]any{"episode_id": epID, "definition": st.Definition, "state": "warming", "duration_seconds": pb.DurationSeconds})
 }
 
@@ -928,32 +940,38 @@ func (a *app) resolve(ctx context.Context, epID, def string) (*model.Playback, *
 	if def == "" {
 		def = *quality // 未指定时用配置的默认清晰度
 	}
-	c, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-
-	pb, err := a.cl.ResolvePlayback(c, epID, sdk.PlaybackOptions{})
-	if errors.Is(err, sdk.ErrDRMProtected) && pb != nil {
-		err = nil // 加密分集属于正常返回
-	}
+	pb, key, err := a.resolvePlayback(ctx, epID)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	if pb == nil || len(pb.Streams) == 0 {
-		return nil, nil, "", errors.New("no streams")
-	}
-
-	st, err := pickStream(pb, def)
-	if err != nil {
-		return nil, nil, "", err
-	}
-
-	key := ""
-	if pb.Protected {
-		ck, kerr := sdk.ContentKey(pb)
-		if kerr != nil {
-			return nil, nil, "", fmt.Errorf("content key: %w", kerr)
+	// 同一集里可以只有部分档位加密（常见：1080p 加密、720p 及以下明文）。
+	// 密钥拿不到时，加密的档位就算选中也只能得到密文，所以先把它们排除，退到能播的明文档。
+	pick := pb
+	if key == "" && hasProtectedStream(pb) {
+		open := *pb
+		open.Streams = nil
+		for _, s := range pb.Streams {
+			if !s.Protected {
+				open.Streams = append(open.Streams, s)
+			}
 		}
-		key = ck.Hex
+		pick = &open
+	}
+	st, err := pickStream(pick, def)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	// 密钥只属于加密的档位：明文档位不能拿去「解密」
+	if !st.Protected && !pb.Protected {
+		key = ""
+	}
+	// 请求的那一档上游给不出（或不可解码）而回落到了别的档：记下别名，下次按原档位来问能直接命中缓存
+	if def != "" {
+		if strings.EqualFold(st.Definition, def) {
+			a.forgetAlias(epID, def)
+		} else {
+			a.rememberAlias(epID, def, st.Definition)
+		}
 	}
 	return pb, st, key, nil
 }
@@ -1006,56 +1024,11 @@ func (a *app) cacheReady(epID, def string) bool {
 		return false
 	}
 	if hasUnplayableVideoCodec(p) {
-		log.Printf("检测到不可解码缓存（bytevc2），自动清理重拉: %s", filepath.Base(p))
+		log.Printf("检测到不可播放的缓存（ByteVC2 编码或未解密），自动清理重拉: %s", filepath.Base(p))
 		_ = os.Remove(p)
 		return false
 	}
 	return true
-}
-
-// ensureCached 同步确保某集已落盘（若已有后台预热则复用其进度），供首播直接返回 Range MP4。
-func (a *app) ensureCached(ctx context.Context, epID, def, upstream, key string) error {
-	if a.cacheReady(epID, def) {
-		return nil
-	}
-	final := a.cachePath(epID, def)
-	a.mu.Lock()
-	done, busy := a.warmingDone[final]
-	a.mu.Unlock()
-	if busy && done != nil {
-		select {
-		case <-done:
-			if a.cacheReady(epID, def) {
-				return nil
-			}
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	a.fillCache(epID, def, upstream, key)
-	if a.cacheReady(epID, def) {
-		return nil
-	}
-	return errors.New("cache fill failed")
-}
-
-// downloadAndDecryptPureGo 用纯 Go 断点续传下载上游加密 MP4 并原地 AES-NI 解密。
-func (a *app) downloadAndDecryptPureGo(ctx context.Context, upstream, key, tmp string) error {
-	client := a.dlClient
-	if client == nil {
-		client = newResilientDownloadClient(15 * time.Second)
-	}
-	if err := downloadWithResume(ctx, client, upstream, tmp, 6); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if key != "" {
-		if err := cenc.DecryptFile(tmp, key); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-	}
-	return nil
 }
 
 func (a *app) beginWarming(final string) (chan struct{}, bool) {
@@ -1074,110 +1047,9 @@ func (a *app) endWarming(final string, done chan struct{}) {
 	a.mu.Lock()
 	delete(a.warming, final)
 	delete(a.warmingDone, final)
+	delete(a.fills, final)
 	close(done)
 	a.mu.Unlock()
-}
-
-// startFillCacheBackground 同步登记 warming 后再投递后台 goroutine，杜绝排队期重复预热与重复上游解析。
-func (a *app) startFillCacheBackground(epID, def, upstream, key string) {
-	if a.cacheReady(epID, def) {
-		return
-	}
-	final := a.cachePath(epID, def)
-	done, ok := a.beginWarming(final)
-	if !ok {
-		return
-	}
-	go func() {
-		defer a.endWarming(final, done)
-		a.prewarmSem <- struct{}{}
-		defer func() { <-a.prewarmSem }()
-		if a.cacheReady(epID, def) {
-			return
-		}
-		a.fillCacheBody(epID, def, upstream, key, final)
-	}()
-}
-
-// fillCacheBackground 后台低优先级预热（受 prewarmSem 限流，不抢占当前播放带宽）。
-func (a *app) fillCacheBackground(epID, def, upstream, key string) {
-	if a.cacheReady(epID, def) {
-		return
-	}
-	final := a.cachePath(epID, def)
-	done, ok := a.beginWarming(final)
-	if !ok {
-		return
-	}
-	defer a.endWarming(final, done)
-	a.prewarmSem <- struct{}{}
-	defer func() { <-a.prewarmSem }()
-	if a.cacheReady(epID, def) {
-		return
-	}
-	a.fillCacheBody(epID, def, upstream, key, final)
-}
-
-// fillCache 后台把整集解密并落盘为普通 mp4（支持任意 seek）。
-func (a *app) fillCache(epID, def, upstream, key string) {
-	final := a.cachePath(epID, def)
-	if a.cacheReady(epID, def) {
-		return
-	}
-	done, ok := a.beginWarming(final)
-	if !ok {
-		return
-	}
-	defer a.endWarming(final, done)
-	a.fillCacheBody(epID, def, upstream, key, final)
-}
-
-func (a *app) fillCacheBody(epID, def, upstream, key, final string) {
-	tmp := final + ".part"
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
-	defer cancel()
-
-	// 优先纯 Go 解密（零 ffmpeg 进程、AES-NI 原地极速解密）
-	if err := a.downloadAndDecryptPureGo(ctx, upstream, key, tmp); err != nil {
-		log.Printf("纯 Go 解密回退 ep=%s: %v", epID, err)
-		if a.ff == "" {
-			_ = os.Remove(tmp)
-			return
-		}
-		args := []string{"-v", "error", "-nostdin", "-y", "-tls_verify", "0"}
-		if key != "" {
-			args = append(args, "-decryption_key", key)
-		}
-		args = append(args,
-			"-i", upstream,
-			"-c", "copy",
-			"-movflags", "+faststart",
-			"-f", "mp4", tmp,
-		)
-		cmd := exec.CommandContext(ctx, a.ff, args...)
-		cmd.Stderr = logWriter("ffmpeg/fill " + epID)
-		if ferr := cmd.Run(); ferr != nil {
-			_ = os.Remove(tmp)
-			log.Printf("预热失败 %s: %v", epID, ferr)
-			return
-		}
-	}
-
-	if fi, err := os.Stat(tmp); err != nil || fi.Size() < 32*1024 {
-		_ = os.Remove(tmp)
-		return
-	}
-	if hasUnplayableVideoCodec(tmp) {
-		log.Printf("丢弃不可解码的 ByteVC2 缓存文件 ep=%s def=%s", epID, def)
-		_ = os.Remove(tmp)
-		return
-	}
-	if err := os.Rename(tmp, final); err != nil {
-		_ = os.Remove(tmp)
-		return
-	}
-	log.Printf("预热完成 %s -> %s", epID, filepath.Base(final))
-	a.trimCache()
 }
 
 // warmFeed 后台预热前 N 条的第一集，让滑动切换尽量秒开。
@@ -1196,7 +1068,10 @@ func (a *app) warmFeed(items []feedItem) {
 			continue
 		}
 		_ = pb
-		a.fillCacheBackground(ep, st.Definition, st.URL, key)
+		// 逐条等待：后台预热本就受 prewarmSem 限流，这里不再并发堆积
+		if lf := a.startFill(ep, st.Definition, st.URL, key, false); lf != nil {
+			_ = lf.wait(context.Background())
+		}
 	}
 }
 
@@ -1356,7 +1231,8 @@ func applyConfig(path string) {
 
 // ---------------- 缓存上限 ----------------
 
-// trimCache 按总容量上限删除最旧的缓存文件（LRU 近似：按修改时间）。
+// trimCache 按总容量上限删除最久没播放的缓存文件。
+// 修改时间 = 最近一次落盘或播放的时间（播放时由 touchCacheFile 刷新，客户端本地秒开也会刷新）。
 // 上限 0 表示不限制。
 func (a *app) trimCache() {
 	limit := int64(*maxCacheMB) * 1024 * 1024
@@ -1367,6 +1243,7 @@ func (a *app) trimCache() {
 	if err != nil {
 		return
 	}
+	a.pruneStaleAliases(entries)
 	type entry struct {
 		path string
 		size int64
@@ -1429,6 +1306,10 @@ func (a *app) exactCached(epID, def string) (string, bool) {
 	if a.cacheReady(epID, def) {
 		return def, true
 	}
+	// 上游没有这一档、之前回落到别的档落盘的：那就是这一档能拿到的全部
+	if target, ok := a.aliasTarget(epID, def); ok && a.cacheReady(epID, target) {
+		return target, true
+	}
 	return "", false
 }
 
@@ -1443,9 +1324,11 @@ func streamURL(scheme, host, epID, def string, strict bool) string {
 
 // serveCached 把已落盘的 mp4 当静态文件发出去（支持 Range / seek）。
 func (a *app) serveCached(w http.ResponseWriter, r *http.Request, epID, def string) {
+	p := a.cachePath(epID, def)
+	touchCacheFile(p) // 标记「刚播过」，缓存满了先淘汰很久没看的，而不是很久以前下的
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Accept-Ranges", "bytes")
-	http.ServeFile(w, r, a.cachePath(epID, def))
+	http.ServeFile(w, r, p)
 }
 
 // probeCached 用 ffprobe 填上时长与分辨率；失败时保留零值但不影响播放。

@@ -54,6 +54,7 @@ public sealed class PersistedState
 /// <summary>
 /// 强类型本地配置与观影记录存储：
 /// - 源生成 JSON 序列化 + .bak 双备份原子写入（断电不损）
+/// - Save() 只在调用线程做内存快照，磁盘写入在后台合并执行；退出前由 Flush() 同步落盘
 /// - 脏检查跳过无变化写盘（减少 SSD I/O）
 /// - 首次启动自动从旧版 Qt (v0.1.x) Windows 注册表无损迁移观看历史、收藏夹与搜索词
 /// </summary>
@@ -83,6 +84,13 @@ public sealed class SettingsStore
     private readonly bool _allowLegacyMigration;
     private readonly object _gate = new();
 
+    // 写盘串行锁。加锁顺序固定为 _gate -> _ioGate，后台写线程只拿 _ioGate。
+    private readonly object _ioGate = new();
+    // 最新一份待写盘的快照；后写覆盖先写，所以连续多次 Save 只落最后一份
+    private string? _pendingJson;
+    private int _writerScheduled;
+    private const int WriteCoalesceMs = 200;
+
     public PersistedState State { get; private set; } = new();
     public AppPreferences Prefs => State.Prefs;
 
@@ -92,6 +100,8 @@ public sealed class SettingsStore
         _backupPath = _filePath + ".bak";
         _allowLegacyMigration = customPath is null;
         Load();
+        // 兜底：不经过窗口关闭流程的退出（托盘退出、更新重启）也要把最后一份快照写下去
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Flush();
     }
 
     public static string GetDefaultSettingsPath()
@@ -320,21 +330,75 @@ public sealed class SettingsStore
         }
     }
 
+    /// <summary>
+    /// 保存当前状态。调用线程（通常是界面线程）只做一次内存序列化，
+    /// 写临时文件 / 备份 / 改名这三步磁盘操作放到后台，并把短时间内的多次保存合并成一次。
+    /// 需要"现在就落盘"的场合（退出前）调用 <see cref="Flush"/>。
+    /// </summary>
     public void Save()
     {
+        string json;
         lock (_gate)
         {
-            SaveLocked();
+            json = JsonSerializer.Serialize(State, AppJsonContext.Default.PersistedState);
+        }
+        Volatile.Write(ref _pendingJson, json);
+
+        if (Interlocked.CompareExchange(ref _writerScheduled, 1, 0) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(WriteCoalesceMs).ConfigureAwait(false);
+            }
+            finally
+            {
+                // 先放开调度标记再写：此后到来的 Save 会另起一次写入，不会有快照被漏掉
+                Volatile.Write(ref _writerScheduled, 0);
+            }
+            WritePending();
+        });
+    }
+
+    /// <summary>把尚未落盘的快照立即同步写入磁盘；没有待写内容时什么都不做。</summary>
+    public void Flush() => WritePending();
+
+    private void WritePending()
+    {
+        lock (_ioGate)
+        {
+            var json = Interlocked.Exchange(ref _pendingJson, null);
+            if (json is null) return;
+            try
+            {
+                WriteFileLocked(json);
+            }
+            catch
+            {
+                // 磁盘暂时写不了（占用 / 空间不足）：把快照放回去，除非期间已经有更新的快照
+                Interlocked.CompareExchange(ref _pendingJson, json, null);
+            }
         }
     }
 
+    /// <summary>同步落盘。调用方必须持有 _gate。</summary>
     private void SaveLocked()
+    {
+        var json = JsonSerializer.Serialize(State, AppJsonContext.Default.PersistedState);
+        lock (_ioGate)
+        {
+            Volatile.Write(ref _pendingJson, null); // 这一份比任何待写快照都新
+            WriteFileLocked(json);
+        }
+    }
+
+    /// <summary>原子写入：临时文件 -> 备份旧文件 -> 改名覆盖。调用方必须持有 _ioGate。</summary>
+    private void WriteFileLocked(string json)
     {
         var dir = Path.GetDirectoryName(_filePath);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         var tmp = _filePath + ".tmp";
-        var json = JsonSerializer.Serialize(State, AppJsonContext.Default.PersistedState);
         File.WriteAllText(tmp, json);
 
         if (File.Exists(_filePath))
