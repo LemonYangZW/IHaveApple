@@ -2,6 +2,15 @@
 
 本项目的版本变更都记录在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [v0.3.7] - 2026-12-24
+
+### 修复
+
+- **彻底修复部分剧集大量集数有声无画黑屏（ByteVC2 / `bvc2` 自动回退与缓存自愈）**：
+  - 根因：上游在 `7.4.3.32` 协议下对部分剧集分集返回字节私有闭源编码 `bytevc2`（MP4 FourCC `bvc2`），常规 `libmpv` / `FFmpeg` / Windows 硬件解码器均无法解码视频轨（仅 AAC 音轨正常播放），导致进度条与弹幕正常走但画面纯黑。
+  - **自动切换可解码编码**：`openhongguo` 检测到播放模型包含 `bytevc2`（或 `vvc`/`h266`）流时，自动提取响应自带的官方 `fallback_api` 并将 `codec_type=4` 改写为 `codec_type=1` 获取标准 `H.265 (hvc1)` 最高 1080P 流（失败依次回退 `codec_type=0` H.264 与旧版本号 `6.0.0.32` 标准 `bytevc1`），并修复 `protection()` 对明文回退流误判加密的问题。
+  - **历史黑屏缓存自动自愈**：`ohgd` 与客户端 `HgApiClient` 均新增纯原生 MP4 `moov/stsd` 编码检测（单文件 `< 0.1ms`），启动、预载、选流与本地 0ms 直读全链路自动拦截并清理历史遗留的 `bvc2` 缓存文件，无缝重拉可解码 1080P 片源。
+
 ## [v0.3.6] - 2026-12-23
 
 ### 修复与体验优化

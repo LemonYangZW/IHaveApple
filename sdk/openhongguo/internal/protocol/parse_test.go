@@ -338,6 +338,38 @@ func TestParsePlaybackRejectsBusinessCodeAndEmptyList(t *testing.T) {
 	}
 }
 
+func TestFallbackPlaybackParsesClearH265AndRewritesCodecType(t *testing.T) {
+	outer := []byte(`{"code":0,"data":{"video_model_data":{"7703":{"video_model":"{\"status\":10,\"video_list\":[{\"definition\":\"1080p\",\"codec_type\":\"bytevc2\",\"main_url\":\"https://media.invalid/bvc2.mp4\"}],\"fallback_api\":{\"fallback_api\":\"https://vas-lf-x.snssdk.com/video/fplay/1/abc/vid?aid=8662&codec_type=4&ssl=true\"}}"}}}}`)
+	pb, err := ParsePlayback(outer, "7703")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !NeedsCodecFallback(pb) {
+		t.Fatal("expected bytevc2 playback to trigger codec fallback")
+	}
+	fbURL := ExtractFallbackAPI(outer, "7703")
+	if fbURL == "" {
+		t.Fatal("expected ExtractFallbackAPI to find fallback_api URL")
+	}
+	rewritten, ok := RewriteFallbackCodecType(fbURL, "1")
+	if !ok || !strings.Contains(rewritten, "codec_type=1") {
+		t.Fatalf("rewritten = %q ok=%v", rewritten, ok)
+	}
+
+	// fallback_api 返回的明文 h265 含 encrypt:false + gear_des_key:"1:normal" + check_info，不应误判为加密流
+	fbBody := []byte(`{"video_info":{"data":{"status":10,"video_id":"vid","video_duration":61.1,"video_list":{"video_5":{"definition":"1080p","codec_type":"h265","vwidth":1920,"vheight":1080,"bitrate":1555641,"encrypt":false,"encryption_method":"","kid":"","spade_a":"","gear_des_key":"0:MP4|1:normal|2:h265_hvc1|4:1080p","check_info":"c:0-68163-8ae6","main_url":"https://media.invalid/h265.mp4"}}}}}`)
+	fbPb, err := ParseFallbackPlayback(fbBody, "7703")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fbPb.Protected {
+		t.Fatal("expected clear fallback h265 stream not to be marked Protected")
+	}
+	if NeedsCodecFallback(fbPb) || len(fbPb.Streams) != 1 || fbPb.Streams[0].Codec != "h265" {
+		t.Fatalf("unexpected fallback playback: %+v", fbPb)
+	}
+}
+
 func TestFixturesContainNoSecrets(t *testing.T) {
 	dir := filepath.Join("..", "..", "testdata", "protocol")
 	entries, err := os.ReadDir(dir)

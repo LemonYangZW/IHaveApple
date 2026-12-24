@@ -50,6 +50,7 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 				continue
 			}
 			c.rememberPlaybackProfile(profile)
+			pb = c.ensurePlayablePlayback(ctx, p, episodeID, tabRaw, pb, profile)
 			if pb.Protected {
 				return pb, ErrDRMProtected
 			}
@@ -81,6 +82,7 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 				}
 				if pb, parseErr := protocol.ParsePlayback(raw, episodeID); parseErr == nil {
 					c.rememberPlaybackProfile(profile)
+					pb = c.ensurePlayablePlayback(ctx, p, episodeID, raw, pb, profile)
 					if pb.Protected {
 						return pb, ErrDRMProtected
 					}
@@ -143,6 +145,7 @@ func (c *Client) ResolvePlayback(ctx context.Context, episodeID string, _ Playba
 		if err != nil {
 			return nil, err
 		}
+		playback = c.ensurePlayablePlayback(ctx, p, episodeID, raw, playback, sign.ProfileB)
 		if playback.Protected {
 			return playback, ErrDRMProtected
 		}
@@ -246,4 +249,92 @@ func (c *Client) playbackProfileOrder() []sign.PlaybackProfile {
 
 func (c *Client) rememberPlaybackProfile(p sign.PlaybackProfile) {
 	playbackProfilePreference.Store(int32(p))
+}
+
+// ensurePlayablePlayback 当上游返回字节私有 ByteVC2（bvc2，常规 FFmpeg/libmpv 无法解码导致黑屏）流时，
+// 自动通过 TTVideoEngine 官方 fallback_api 切换为 codec_type=1（标准 H.265/hvc1，最高 1080p）或 codec_type=0（H.264）；
+// 若 fallback_api 不可用则回退旧版本号 video_tab（6.0.0.32，返回标准 bytevc1/hvc1）或剔除不可解流。
+func (c *Client) ensurePlayablePlayback(ctx context.Context, p *DeviceProfile, episodeID string, raw []byte, pb *model.Playback, profile sign.PlaybackProfile) *model.Playback {
+	if !protocol.NeedsCodecFallback(pb) {
+		return pb
+	}
+	dev := c.deviceOf(p)
+
+	// 1) 主回退：video_model 自带的 fallback_api，将 codec_type=4（bytevc2）改写为 1（h265/hvc1）或 0（h264）
+	if fbURL := protocol.ExtractFallbackAPI(raw, episodeID); fbURL != "" {
+		for _, ct := range []string{"1", "0"} {
+			if ctx.Err() != nil {
+				break
+			}
+			u, ok := protocol.RewriteFallbackCodecType(fbURL, ct)
+			if !ok {
+				continue
+			}
+			headers := map[string]string{
+				"User-Agent": protocol.PlaybackUserAgent(dev),
+				"Accept":     "application/json; charset=utf-8",
+			}
+			fbRaw, _, err := c.doRaw(ctx, "GET", u, headers, nil)
+			if err != nil || len(fbRaw) == 0 {
+				continue
+			}
+			fbPb, perr := protocol.ParseFallbackPlayback(fbRaw, episodeID)
+			if perr == nil && protocol.FilterPlayableStreams(fbPb) {
+				if c.logger != nil {
+					c.logger.Printf("playback codec fallback ep=%s bytevc2 -> %s (%d streams via fallback_api ct=%s)",
+						episodeID, fbPb.Streams[len(fbPb.Streams)-1].Codec, len(fbPb.Streams), ct)
+				}
+				return fbPb
+			}
+		}
+	}
+
+	// 2) 次级回退：以 6.0.0.32 版本号请求 video_tab，服务端会下发标准 bytevc1 (hvc1) 流
+	if ctx.Err() == nil {
+		if legacyPb := c.resolveVideoTabLegacyCodec(ctx, p, episodeID, profile); legacyPb != nil {
+			if c.logger != nil {
+				c.logger.Printf("playback codec fallback ep=%s bytevc2 -> %s (%d streams via legacy ver)",
+					episodeID, legacyPb.Streams[len(legacyPb.Streams)-1].Codec, len(legacyPb.Streams))
+			}
+			return legacyPb
+		}
+	}
+
+	// 3) 兜底：若原模型混有可播放流与 bytevc2，剔除不可解的 bytevc2 流
+	if protocol.FilterPlayableStreams(pb) {
+		return pb
+	}
+	return pb
+}
+
+func (c *Client) resolveVideoTabLegacyCodec(ctx context.Context, p *DeviceProfile, episodeID string, profile sign.PlaybackProfile) *model.Playback {
+	dev := c.deviceOf(p)
+	pairs := protocol.VideoTabPairs(episodeID, c.identity(p))
+	for i := range pairs {
+		switch pairs[i][0] {
+		case "version_code", "manifest_version_code", "update_version_code":
+			pairs[i][1] = "60032"
+		case "version_name":
+			pairs[i][1] = "6.0.0.32"
+		}
+	}
+	query, signed, err := sign.SignVideoTab(profile, pairs,
+		c.clock().UnixMilli(), p.DeviceID, protocol.PlaybackVersionName,
+		sign.VideoTabDevice{AppVersion: protocol.PlaybackVersionName, Channel: dev.Channel, Model: dev.Model, Brand: dev.Brand})
+	if err != nil {
+		return nil
+	}
+	headers := anonymousHeaders(c, p, c.clock().UnixMilli(), signed)
+	headers["User-Agent"] = protocol.PlaybackUserAgent(dev)
+	headers["Accept"] = "application/json; charset=utf-8,application/x-protobuf"
+	headers["x-xs-from-web"] = "0"
+	raw, _, err := c.doRaw(ctx, "GET", c.apiOrigin+protocol.PathVideoTab+"?"+query, headers, nil)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	pb, err := protocol.ParsePlayback(raw, episodeID)
+	if err != nil || !protocol.FilterPlayableStreams(pb) {
+		return nil
+	}
+	return pb
 }

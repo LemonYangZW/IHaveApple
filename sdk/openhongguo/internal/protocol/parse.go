@@ -1024,6 +1024,13 @@ func (it playbackItem) protection() (bool, string) {
 		// A non-object marker such as "protected" still marks the stream.
 		return true, method
 	}
+	// 显式 encrypt=false 且无密钥/加密元数据时（如 fallback_api 返回的明文 h265 流），
+	// 即使带有普通 gear_des_key ("1:normal") 与 check_info 校验串也属于明文流。
+	if bytes.Equal(bytes.TrimSpace(it.Encrypt), []byte("false")) &&
+		it.SpadeA == "" && it.Kid == "" && method == "" &&
+		len(nonEmptyJSON(it.EncryptInfo)) == 0 && !strings.Contains(strings.ToLower(it.GearDESKey), "encrypt") {
+		return false, ""
+	}
 	if it.GearDESKey != "" || it.SpadeA != "" || it.Kid != "" || method != "" {
 		return true, method
 	}
@@ -1034,6 +1041,159 @@ func (it playbackItem) protection() (bool, string) {
 		return true, method
 	}
 	return false, method
+}
+
+// IsUnplayableCodec reports codecs that standard FFmpeg/libmpv builds cannot decode
+// (e.g. ByteDance proprietary ByteVC2 / bvc2).
+func IsUnplayableCodec(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "bytevc2", "bvc2", "vvc", "vvc1", "vvi1", "h266", "h.266":
+		return true
+	default:
+		return false
+	}
+}
+
+// NeedsCodecFallback reports whether any stream in pb uses an unplayable codec such as bytevc2.
+func NeedsCodecFallback(pb *model.Playback) bool {
+	if pb == nil || len(pb.Streams) == 0 {
+		return false
+	}
+	for _, s := range pb.Streams {
+		if IsUnplayableCodec(s.Codec) {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterPlayableStreams removes unplayable-codec streams from pb in place.
+// Returns true if at least one playable stream remains.
+func FilterPlayableStreams(pb *model.Playback) bool {
+	if pb == nil || len(pb.Streams) == 0 {
+		return false
+	}
+	playable := make([]model.Stream, 0, len(pb.Streams))
+	protected := 0
+	for _, s := range pb.Streams {
+		if IsUnplayableCodec(s.Codec) {
+			continue
+		}
+		playable = append(playable, s)
+		if s.Protected {
+			protected++
+		}
+	}
+	if len(playable) == 0 {
+		return false
+	}
+	pb.Streams = playable
+	pb.Protected = protected == len(playable)
+	return true
+}
+
+// ExtractFallbackAPI extracts the TTVideoEngine fallback_api URL from a video_tab / player_model response.
+func ExtractFallbackAPI(raw []byte, episodeID string) string {
+	var env struct {
+		Data map[string]json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil || len(env.Data) == 0 {
+		return ""
+	}
+	entry := env.Data
+	if group, ok := entry["1004"]; ok {
+		var grouped map[string]json.RawMessage
+		if err := json.Unmarshal(group, &grouped); err == nil {
+			entry = grouped
+		}
+	} else if group, ok := entry["video_model_data"]; ok {
+		var grouped map[string]json.RawMessage
+		if err := json.Unmarshal(group, &grouped); err == nil {
+			entry = grouped
+		}
+	}
+	if _, ok := entry["video_model"]; !ok {
+		row, ok := entry[episodeID]
+		if !ok {
+			return ""
+		}
+		var selected map[string]json.RawMessage
+		if err := json.Unmarshal(row, &selected); err != nil {
+			return ""
+		}
+		entry = selected
+	}
+	body, err := playbackObject(entry["video_model"])
+	if err != nil {
+		return ""
+	}
+	var vm struct {
+		FallbackAPI json.RawMessage `json:"fallback_api"`
+	}
+	if err := json.Unmarshal(body, &vm); err != nil {
+		return ""
+	}
+	fb := bytes.TrimSpace(vm.FallbackAPI)
+	if len(fb) == 0 || string(fb) == "null" {
+		return ""
+	}
+	if fb[0] == '"' {
+		var s string
+		if json.Unmarshal(fb, &s) == nil {
+			return strings.TrimSpace(s)
+		}
+		return ""
+	}
+	var obj struct {
+		URL string `json:"fallback_api"`
+	}
+	if json.Unmarshal(fb, &obj) == nil {
+		return strings.TrimSpace(obj.URL)
+	}
+	return ""
+}
+
+// RewriteFallbackCodecType updates the codec_type query parameter of a fallback_api URL
+// (e.g. "4" bytevc2 -> "1" h265 or "0" h264).
+func RewriteFallbackCodecType(rawURL, codecType string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", false
+	}
+	q := u.Query()
+	q.Set("codec_type", codecType)
+	u.RawQuery = q.Encode()
+	return u.String(), true
+}
+
+// ParseFallbackPlayback parses the JSON returned by vas-lf-x.snssdk.com/video/fplay/...
+// ({"video_info":{"data":{...}}}).
+func ParseFallbackPlayback(raw []byte, episodeID string) (*model.Playback, error) {
+	var env struct {
+		VideoInfo struct {
+			Data json.RawMessage `json:"data"`
+		} `json:"video_info"`
+		Data json.RawMessage `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	modelRaw := nonEmptyJSON(env.VideoInfo.Data)
+	if len(modelRaw) == 0 {
+		modelRaw = nonEmptyJSON(env.Data)
+	}
+	if len(modelRaw) == 0 {
+		return nil, fmt.Errorf("fallback playback model missing")
+	}
+	wrapped, err := json.Marshal(map[string]any{
+		"data": map[string]any{
+			"video_model": modelRaw,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParsePlayback(wrapped, episodeID)
 }
 
 // playbackItems accepts video_list as an array or as an object keyed by

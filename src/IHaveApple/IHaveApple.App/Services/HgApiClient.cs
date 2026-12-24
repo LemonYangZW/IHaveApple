@@ -673,12 +673,169 @@ public sealed class HgApiClient : IDisposable
         try
         {
             var fi = new FileInfo(path);
-            return fi.Exists && fi.Length > 32 * 1024;
+            if (!fi.Exists || fi.Length <= 32 * 1024)
+                return false;
+            if (HasUnplayableMp4Codec(path))
+            {
+                try { File.Delete(path); } catch { }
+                return false;
+            }
+            return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// 快速解析本地 MP4 的 moov/stsd 盒，检测常规 libmpv 无法解码的 ByteVC2（bvc2/vvc1/vvi1）轨道，
+    /// 防止命中旧版黑屏缓存文件（单文件 &lt; 0.1ms）。
+    /// </summary>
+    internal static bool HasUnplayableMp4Codec(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var fileLen = fs.Length;
+            if (fileLen < 16) return false;
+
+            Span<byte> hdr = stackalloc byte[16];
+            long pos = 0;
+            while (pos + 8 <= fileLen)
+            {
+                fs.Position = pos;
+                if (fs.Read(hdr[..8]) < 8) return false;
+                long boxSize = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(hdr[..4]);
+                long hdrSize = 8;
+                if (boxSize == 1)
+                {
+                    if (pos + 16 > fileLen || fs.Read(hdr[8..16]) < 8) return false;
+                    boxSize = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(hdr[8..16]);
+                    hdrSize = 16;
+                }
+                else if (boxSize == 0)
+                {
+                    boxSize = fileLen - pos;
+                }
+                if (boxSize < hdrSize || pos + boxSize > fileLen) return false;
+
+                if (hdr[4] == (byte)'m' && hdr[5] == (byte)'o' && hdr[6] == (byte)'o' && hdr[7] == (byte)'v')
+                {
+                    var payloadLen = boxSize - hdrSize;
+                    if (payloadLen <= 0 || payloadLen > 8 * 1024 * 1024) return false;
+                    var moov = new byte[payloadLen];
+                    fs.Position = pos + hdrSize;
+                    fs.ReadExactly(moov);
+                    return MoovHasUnplayableCodec(moov);
+                }
+                pos += boxSize;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool MoovHasUnplayableCodec(ReadOnlySpan<byte> buf)
+    {
+        int pos = 0;
+        while (pos + 8 <= buf.Length)
+        {
+            long boxSize = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buf.Slice(pos, 4));
+            int hdrSize = 8;
+            if (boxSize == 1)
+            {
+                if (pos + 16 > buf.Length) return false;
+                boxSize = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(buf.Slice(pos + 8, 8));
+                hdrSize = 16;
+            }
+            else if (boxSize == 0)
+            {
+                boxSize = buf.Length - pos;
+            }
+            if (boxSize < hdrSize || pos + boxSize > buf.Length) return false;
+
+            var t = buf.Slice(pos + 4, 4);
+            var payload = buf.Slice(pos + hdrSize, (int)(boxSize - hdrSize));
+            if ((t[0] == 't' && t[1] == 'r' && t[2] == 'a' && t[3] == 'k') ||
+                (t[0] == 'm' && t[1] == 'd' && t[2] == 'i' && t[3] == 'a') ||
+                (t[0] == 'm' && t[1] == 'i' && t[2] == 'n' && t[3] == 'f') ||
+                (t[0] == 's' && t[1] == 't' && t[2] == 'b' && t[3] == 'l'))
+            {
+                if (MoovHasUnplayableCodec(payload)) return true;
+            }
+            else if (t[0] == 's' && t[1] == 't' && t[2] == 's' && t[3] == 'd' && payload.Length >= 8)
+            {
+                if (StsdHasUnplayableCodec(payload[8..])) return true;
+            }
+            pos += (int)boxSize;
+        }
+        return false;
+    }
+
+    private static bool StsdHasUnplayableCodec(ReadOnlySpan<byte> entries)
+    {
+        int pos = 0;
+        while (pos + 8 <= entries.Length)
+        {
+            long boxSize = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(entries.Slice(pos, 4));
+            int hdrSize = 8;
+            if (boxSize == 1)
+            {
+                if (pos + 16 > entries.Length) return false;
+                boxSize = (long)System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(entries.Slice(pos + 8, 8));
+                hdrSize = 16;
+            }
+            else if (boxSize == 0)
+            {
+                boxSize = entries.Length - pos;
+            }
+            if (boxSize < hdrSize || pos + boxSize > entries.Length) return false;
+
+            var t = entries.Slice(pos + 4, 4);
+            if (IsUnplayableFourCC(t)) return true;
+
+            if (t[0] == 'e' && t[1] == 'n' && t[2] == 'c' && t[3] == 'v' && boxSize - hdrSize > 78)
+            {
+                var sub = entries.Slice(pos + hdrSize + 78, (int)(boxSize - hdrSize - 78));
+                if (EncvSinfHasUnplayableFrma(sub)) return true;
+            }
+            pos += (int)boxSize;
+        }
+        return false;
+    }
+
+    private static bool EncvSinfHasUnplayableFrma(ReadOnlySpan<byte> buf)
+    {
+        int pos = 0;
+        while (pos + 8 <= buf.Length)
+        {
+            long boxSize = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buf.Slice(pos, 4));
+            int hdrSize = 8;
+            if (boxSize < hdrSize || pos + boxSize > buf.Length) return false;
+            var t = buf.Slice(pos + 4, 4);
+            var payload = buf.Slice(pos + hdrSize, (int)(boxSize - hdrSize));
+            if (t[0] == 's' && t[1] == 'i' && t[2] == 'n' && t[3] == 'f')
+            {
+                if (EncvSinfHasUnplayableFrma(payload)) return true;
+            }
+            else if (t[0] == 'f' && t[1] == 'r' && t[2] == 'm' && t[3] == 'a' && payload.Length >= 4)
+            {
+                if (IsUnplayableFourCC(payload[..4])) return true;
+            }
+            pos += (int)boxSize;
+        }
+        return false;
+    }
+
+    private static bool IsUnplayableFourCC(ReadOnlySpan<byte> t)
+    {
+        return (t[0] == 'b' && t[1] == 'v' && t[2] == 'c' && t[3] == '2') ||
+               (t[0] == 'v' && t[1] == 'v' && t[2] == 'c' && t[3] == '1') ||
+               (t[0] == 'v' && t[1] == 'v' && t[2] == 'i' && t[3] == '1');
     }
 
     public async Task<PlayResponse> ResolvePlayAsync(string seriesId, int epIndex, string definition = "", bool strict = false, CancellationToken ct = default)

@@ -219,6 +219,7 @@ func main() {
 		warming:     map[string]bool{},
 		warmingDone: map[string]chan struct{}{},
 	}
+	purgeUnplayableCache(*cacheDir)
 	a.trimCache()
 
 	mux := http.NewServeMux()
@@ -957,14 +958,22 @@ func (a *app) resolve(ctx context.Context, epID, def string) (*model.Playback, *
 	return pb, st, key, nil
 }
 
-// pickStream 选择单文件流；def 为空时取分辨率最高的一档。
+// pickStream 选择单文件流；优先可解码编码（剔除 bytevc2 等私有编码），def 为空时取分辨率最高的一档。
 func pickStream(pb *model.Playback, def string) (*model.Stream, error) {
-	var cands []model.Stream
+	var playable []model.Stream
+	var all []model.Stream
 	for _, s := range pb.Streams {
 		if s.HLS || s.Dash || s.URL == "" {
 			continue
 		}
-		cands = append(cands, s)
+		all = append(all, s)
+		if !isUnplayableCodecName(s.Codec) {
+			playable = append(playable, s)
+		}
+	}
+	cands := playable
+	if len(cands) == 0 {
+		cands = all
 	}
 	if len(cands) == 0 {
 		return nil, errors.New("no single-file stream (only hls/dash)")
@@ -991,8 +1000,17 @@ func (a *app) cachePath(epID, def string) string {
 }
 
 func (a *app) cacheReady(epID, def string) bool {
-	fi, err := os.Stat(a.cachePath(epID, def))
-	return err == nil && fi.Size() > 32*1024
+	p := a.cachePath(epID, def)
+	fi, err := os.Stat(p)
+	if err != nil || fi.Size() <= 32*1024 {
+		return false
+	}
+	if hasUnplayableVideoCodec(p) {
+		log.Printf("检测到不可解码缓存（bytevc2），自动清理重拉: %s", filepath.Base(p))
+		_ = os.Remove(p)
+		return false
+	}
+	return true
 }
 
 // ensureCached 同步确保某集已落盘（若已有后台预热则复用其进度），供首播直接返回 Range MP4。
@@ -1146,6 +1164,11 @@ func (a *app) fillCacheBody(epID, def, upstream, key, final string) {
 	}
 
 	if fi, err := os.Stat(tmp); err != nil || fi.Size() < 32*1024 {
+		_ = os.Remove(tmp)
+		return
+	}
+	if hasUnplayableVideoCodec(tmp) {
+		log.Printf("丢弃不可解码的 ByteVC2 缓存文件 ep=%s def=%s", epID, def)
 		_ = os.Remove(tmp)
 		return
 	}
