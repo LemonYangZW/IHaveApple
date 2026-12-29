@@ -40,6 +40,32 @@ public sealed class CoreTests
         Assert.Equal(191, minH);
     }
 
+    [Theory]
+    [InlineData(696, 1.5)]   // 1366x768 150%
+    [InlineData(1008, 1.5)]  // 1080p 150%
+    [InlineData(984, 2.0)]   // 1080p 200%
+    [InlineData(960, 2.5)]   // 1080p 250%
+    [InlineData(1104, 2.0)]  // 1920x1200 200%
+    public void ComputeMinPixelSize_LeavesResizeRangeOnHighDpiLaptops(int workHeight, double scale)
+    {
+        foreach (var aspect in new[] { 9.0 / 16.0, 9.0 / 19.5, 16.0 / 9.0 })
+        {
+            var (minW, minH) = AspectRatioMath.ComputeMinPixelSize(aspect, scale, workHeight);
+            Assert.True(minH <= workHeight * 0.85 + 1, $"min {minH} / work {workHeight}");
+
+            // 拖到最小时，等比修正的结果不得小于系统最小跟踪尺寸
+            var fitted = AspectRatioMath.FitAspect(AspectRatioMath.WmszBottom, new IntRect(0, 0, 50, 50), aspect, minH, workHeight);
+            Assert.Equal(minH, fitted.Height);
+            Assert.True(fitted.Width >= minW);
+        }
+    }
+
+    [Fact]
+    public void ComputeMinPixelSize_KeepsDesignMinimumOnDesktop()
+    {
+        Assert.Equal((259, 462), AspectRatioMath.ComputeMinPixelSize(9.0 / 16.0, 1.0, 1032));
+    }
+
     [Fact]
     public void SettingsStore_SaveLoadAndResumeNearEndAdvancesEpisode()
     {

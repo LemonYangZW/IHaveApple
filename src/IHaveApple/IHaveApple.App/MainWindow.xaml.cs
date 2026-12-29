@@ -151,9 +151,7 @@ public sealed partial class MainWindow : Window
                 : DesignAspect;
             _appliedVideoAspect = savedAspect;
             _native.SetAspect(savedAspect);
-            var (minLogW, minLogH) = AspectRatioMath.ComputeMinLogicalSize(savedAspect);
-            var minPxW = (int)Math.Round(minLogW * targetScale);
-            var minPxH = (int)Math.Round(minLogH * targetScale);
+            var (minPxW, minPxH) = AspectRatioMath.ComputeMinPixelSize(savedAspect, targetScale, targetWork.Height);
             // 若旧版本已将上次窗口压扁到最小尺寸底线，自动恢复为目标屏最舒适默认尺寸
             initRect = (saved.Width <= minPxW + 8 && saved.Height <= minPxH + 8)
                 ? AdaptiveLayoutMath.ComputeInitialWindowRect(targetWork, targetScale, savedAspect)
@@ -1391,6 +1389,8 @@ public sealed partial class MainWindow : Window
         FitHeightBtn.Visibility = m.ShowTitleFitHeightBtn ? Visibility.Visible : Visibility.Collapsed;
         TitleOverflowBtn.Visibility = m.ShowTitleOverflowMenu ? Visibility.Visible : Visibility.Collapsed;
         DramaHeaderTitle.MaxWidth = m.DramaHeaderTitleMaxWidth;
+        DramaHeaderTitle.Visibility = m.ShowDramaHeaderText ? Visibility.Visible : Visibility.Collapsed;
+        DramaHeaderEp.Visibility = m.ShowDramaHeaderText ? Visibility.Visible : Visibility.Collapsed;
 
         // 2) 高度分层：矮横屏窗（如 340x191）自动隐藏频道栏与底部简介，避免顶底撞车盖住画面
         ChannelBarPanel.Visibility = !_dramaMode && m.ShowChannelBar ? Visibility.Visible : Visibility.Collapsed;
@@ -1417,6 +1417,7 @@ public sealed partial class MainWindow : Window
         DanmakuBtn.Visibility = m.ShowDanmakuBtn ? Visibility.Visible : Visibility.Collapsed;
         ControlsBarInner.MaxWidth = m.ControlsMaxWidth;
         _compactTimecode = m.CompactTimecode;
+        TimecodeText.Visibility = m.ShowTimecode ? Visibility.Visible : Visibility.Collapsed;
         UpdateTimecode(_player.Position, SeekSlider.Maximum);
 
         // 5) 选集面板动态 4~10 列、整版列表 1~3 列 & 设置页宽+高双维自适应

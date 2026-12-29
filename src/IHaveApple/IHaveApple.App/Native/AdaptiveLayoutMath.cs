@@ -12,6 +12,7 @@ public readonly record struct ResponsiveLayoutMetrics(
     bool ShowTitleOverflowMenu,
     double DramaHeaderTitleMaxWidth,
     bool CompactDramaHeaderEp,
+    bool ShowDramaHeaderText,
 
     // 高度自适应（解决 340x191 等极矮横屏窗顶底撞车）
     bool ShowChannelBar,
@@ -30,6 +31,7 @@ public readonly record struct ResponsiveLayoutMetrics(
     bool ShowFavoriteBtn,
     bool ShowDanmakuBtn,
     bool CompactTimecode,
+    bool ShowTimecode,
     double ControlsMaxWidth,
 
     // 选集面板与整版列表自适应
@@ -69,7 +71,7 @@ public static class AdaptiveLayoutMath
 {
     public static ResponsiveLayoutMetrics Compute(double width, double height, bool episodeSheetOpen)
     {
-        var w = Math.Max(220, width);
+        var w = Math.Max(180, width);
         var h = Math.Max(160, height);
 
         var shortWindow = h < 340;
@@ -129,6 +131,7 @@ public static class AdaptiveLayoutMath
             ShowTitleOverflowMenu: showOverflow,
             DramaHeaderTitleMaxWidth: headerTitleMaxW,
             CompactDramaHeaderEp: compactEp,
+            ShowDramaHeaderText: w >= 255, // 更窄时让出拖拽区，否则剧集模式下窗口无处可拖
             ShowChannelBar: showChannelBar,
             ShowDramaInfoBar: showDramaInfo,
             ShowDramaInfoDesc: showDramaDesc,
@@ -143,6 +146,7 @@ public static class AdaptiveLayoutMath
             ShowFavoriteBtn: showFavorite,
             ShowDanmakuBtn: showDanmaku,
             CompactTimecode: compactTime,
+            ShowTimecode: w >= 230,
             ControlsMaxWidth: controlsMaxW,
             EpisodeColumns: epCols,
             EpisodeSheetMaxHeight: sheetMaxH,
@@ -157,14 +161,14 @@ public static class AdaptiveLayoutMath
     /// </summary>
     public static SettingsLayoutMetrics ComputeSettingsLayout(double width, double height)
     {
-        var w = Math.Max(220, width);
+        var w = Math.Max(180, width);
         var h = Math.Max(160, height);
         var shortWin = h < 300;
 
         // 侧边栏仅在内容区仍有 >= 524 DIP 宽度时展开，避免 660~719 宽度段被侧边栏挤爆
         var useSidebar = w >= 720;
         var sidebarW = useSidebar ? (w >= 900 ? 220.0 : 196.0) : 0.0;
-        var contentW = Math.Max(200, w - sidebarW);
+        var contentW = Math.Max(180, w - sidebarW);
 
         // 顶部紧凑导航：宽屏 1×6；窄竖屏 2×3（全部 6 项一屏可见零横滑）；极矮横屏 1×6 省高
         var compactNavCols = (w < 480 && !shortWin) ? 3 : 6;
@@ -174,7 +178,7 @@ public static class AdaptiveLayoutMath
         var showTopIcon = w >= 320;
         var reservedTopLeft = showTopIcon ? 142.0 : 114.0;
         var maxSearchW = useSidebar ? 220.0 : 176.0;
-        var searchW = Math.Clamp(w - reservedTopLeft, 96.0, maxSearchW);
+        var searchW = Math.Clamp(w - reservedTopLeft, 66.0, maxSearchW);
 
         var compactPad = contentW < 500;
         var contentPadH = shortWin ? 10.0 : (contentW < 360 ? 10.0 : (useSidebar ? 24.0 : 14.0));
@@ -222,9 +226,7 @@ public static class AdaptiveLayoutMath
     {
         if (aspect <= 0.05) aspect = 9.0 / 16.0;
         var scale = Math.Max(0.75, dpiScale);
-        var (minLogW, minLogH) = AspectRatioMath.ComputeMinLogicalSize(aspect);
-        var minPxW = (int)Math.Round(minLogW * scale);
-        var minPxH = (int)Math.Round(minLogH * scale);
+        var (minPxW, minPxH) = AspectRatioMath.ComputeMinPixelSize(aspect, scale, workArea.Height);
 
         int targetW;
         int targetH;
@@ -275,9 +277,7 @@ public static class AdaptiveLayoutMath
     {
         if (newAspect <= 0.05) newAspect = 9.0 / 16.0;
         var scale = Math.Max(0.75, dpiScale);
-        var (minLogW, minLogH) = AspectRatioMath.ComputeMinLogicalSize(newAspect);
-        var minPxW = (int)Math.Round(minLogW * scale);
-        var minPxH = (int)Math.Round(minLogH * scale);
+        var (minPxW, minPxH) = AspectRatioMath.ComputeMinPixelSize(newAspect, scale, workArea.Height);
 
         var curAspect = (double)Math.Max(1, current.Width) / Math.Max(1, current.Height);
         var orientationChanged = (curAspect < 1.0) != (newAspect < 1.0);
@@ -324,8 +324,7 @@ public static class AdaptiveLayoutMath
     {
         if (aspect <= 0.05) aspect = 9.0 / 16.0;
         var scale = Math.Max(0.75, dpiScale);
-        var (_, minLogH) = AspectRatioMath.ComputeMinLogicalSize(aspect);
-        var minPxH = (int)Math.Round(minLogH * scale);
+        var (_, minPxH) = AspectRatioMath.ComputeMinPixelSize(aspect, scale, workArea.Height);
 
         var h = Math.Clamp(current.Height, Math.Min(minPxH, workArea.Height), workArea.Height);
         var w = (int)Math.Round(h * aspect);

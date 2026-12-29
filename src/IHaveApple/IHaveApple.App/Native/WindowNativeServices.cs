@@ -58,7 +58,6 @@ public sealed class WindowNativeServices : IDisposable
     private bool _trayAdded;
     private IntPtr _trayIconHandle;
     private double _aspect = 9.0 / 16.0;
-    private int _minLogicalHeight = 462;
     private bool _cursorHidden;
     private bool _disposed;
 
@@ -82,7 +81,6 @@ public sealed class WindowNativeServices : IDisposable
         if (aspect > 0.05)
         {
             _aspect = aspect;
-            (_, _minLogicalHeight) = AspectRatioMath.ComputeMinLogicalSize(aspect);
         }
     }
 
@@ -242,8 +240,7 @@ public sealed class WindowNativeServices : IDisposable
             case WmSizing:
                 var rc = Marshal.PtrToStructure<RECT>(lParam);
                 var work = GetCurrentMonitorWorkArea();
-                var scale = GetDpiScale();
-                var minPxH = (int)Math.Round(_minLogicalHeight * scale);
+                var (_, minPxH) = AspectRatioMath.ComputeMinPixelSize(_aspect, GetDpiScale(), work.Height);
                 var fitted = AspectRatioMath.FitAspect(
                     wParam.ToInt32(),
                     new IntRect(rc.Left, rc.Top, rc.Right, rc.Bottom),
@@ -256,10 +253,9 @@ public sealed class WindowNativeServices : IDisposable
 
             case WmGetMinMaxInfo:
                 var mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);
-                var dpiScale = GetDpiScale();
-                var (minW, minH) = AspectRatioMath.ComputeMinLogicalSize(_aspect);
-                mmi.ptMinTrackSize.X = (int)Math.Round(minW * dpiScale);
-                mmi.ptMinTrackSize.Y = (int)Math.Round(minH * dpiScale);
+                var (minW, minH) = AspectRatioMath.ComputeMinPixelSize(_aspect, GetDpiScale(), GetCurrentMonitorWorkArea().Height);
+                mmi.ptMinTrackSize.X = minW;
+                mmi.ptMinTrackSize.Y = minH;
                 Marshal.StructureToPtr(mmi, lParam, false);
                 return IntPtr.Zero;
 
