@@ -12,6 +12,8 @@ namespace IHaveApple.Native;
 public sealed class WindowNativeServices : IDisposable
 {
     private const uint WmSizing = 0x0214;
+    private const uint WmSysCommand = 0x0112;
+    private const long ScMaximize = 0xF030;
     private const uint WmSetCursor = 0x0020;
     private const uint WmDpiChanged = 0x02E0;
     private const uint WmDisplayChange = 0x007E;
@@ -63,6 +65,8 @@ public sealed class WindowNativeServices : IDisposable
 
     public event Action? BossKeyPressed;
     public event Action? DisplayOrDpiChanged;
+    public event Action? UserResizing;
+    public event Action? MaximizeRequested;
     public event Action? TrayShowRequested;
     public event Action? TrayPlayPauseRequested;
     public event Action? TrayNextRequested;
@@ -249,7 +253,13 @@ public sealed class WindowNativeServices : IDisposable
                     work.Height);
                 var outRc = new RECT { Left = fitted.Left, Top = fitted.Top, Right = fitted.Right, Bottom = fitted.Bottom };
                 Marshal.StructureToPtr(outRc, lParam, false);
+                UserResizing?.Invoke();
                 return new IntPtr(1);
+
+            case WmSysCommand when (wParam.ToInt64() & 0xFFF0) == ScMaximize:
+                // 双击顶栏仍会发 SC_MAXIMIZE（即使 IsMaximizable=false），改为等比的「适应屏幕高度」
+                MaximizeRequested?.Invoke();
+                return IntPtr.Zero;
 
             case WmGetMinMaxInfo:
                 var mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);

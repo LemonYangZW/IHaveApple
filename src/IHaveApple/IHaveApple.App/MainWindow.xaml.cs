@@ -6,6 +6,7 @@ using IHaveApple.Native;
 using IHaveApple.Player;
 using IHaveApple.Services;
 using Microsoft.UI;
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -128,7 +129,8 @@ public sealed partial class MainWindow : Window
         {
             presenter.SetBorderAndTitleBar(hasBorder: true, hasTitleBar: false);
             presenter.IsResizable = true;
-            presenter.IsMaximizable = true;
+            // 系统最大化会把左右下边框推到屏幕外且破坏锁定比例，拖顶栏又会弹回原尺寸；放大统一走「适应屏幕高度」/ 全屏
+            presenter.IsMaximizable = false;
             presenter.IsMinimizable = true;
         }
 
@@ -317,7 +319,14 @@ public sealed partial class MainWindow : Window
         SeekSlider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(OnSeekPointerReleased), handledEventsToo: true);
         SeekSlider.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(OnSeekPointerReleased), handledEventsToo: true);
 
-        RootHost.SizeChanged += (_, e) => ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
+        RootHost.SizeChanged += (_, e) =>
+        {
+            ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
+            UpdateResizeBorders();
+        };
+        // 适应高度后又手动缩放：以用户拖出的尺寸为准，双击不再弹回旧尺寸
+        _native.UserResizing += () => _fitHeightMode = false;
+        _native.MaximizeRequested += () => DispatcherQueue.TryEnqueue(ToggleFitHeight);
         Closed += OnWindowClosed;
     }
 
@@ -1085,6 +1094,23 @@ public sealed partial class MainWindow : Window
 
     // ---------- 窗口几何、置顶、全屏、老板键、托盘 ----------
 
+    /// <summary>
+    /// 系统缩放边框全在可见窗口外侧，窗口贴住屏幕边时就抓不到；在可见边缘内侧再补一圈拖拽区。
+    /// </summary>
+    private void UpdateResizeBorders()
+    {
+        var source = InputNonClientPointerSource.GetForWindowId(_appWindow.Id);
+        var w = _appWindow.ClientSize.Width;
+        var h = _appWindow.ClientSize.Height;
+        var g = (int)Math.Round(6 * _native.GetDpiScale());
+        void Set(NonClientRegionKind kind, RectInt32 rect) =>
+            source.SetRegionRects(kind, _immersive || w <= g * 2 || h <= g * 2 ? [] : [rect]);
+        Set(NonClientRegionKind.LeftBorder, new RectInt32(0, 0, g, h));
+        Set(NonClientRegionKind.RightBorder, new RectInt32(w - g, 0, g, h));
+        Set(NonClientRegionKind.TopBorder, new RectInt32(0, 0, w, g));
+        Set(NonClientRegionKind.BottomBorder, new RectInt32(0, h - g, w, g));
+    }
+
     private void ApplyWindowAspect(double aspect)
     {
         _native.SetAspect(aspect);
@@ -1132,6 +1158,7 @@ public sealed partial class MainWindow : Window
             p.IsAlwaysOnTop = _settings.Prefs.AlwaysOnTop;
         }
         _native.ApplyWin11Chrome(rounded: !on);
+        UpdateResizeBorders();
         FullscreenBtn.Content = on ? "\uE73F" : "\uE740";
     }
 
